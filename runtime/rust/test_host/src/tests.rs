@@ -12,6 +12,7 @@ use hgl_value_rules::compare::CmpResult;
 use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time as ClockTime};
 use hgl_value_rules::tenors::Tenor;
 
+use super::recordings::ordered_times;
 use super::*;
 
 const FILE: &str = "demo.hgl";
@@ -409,6 +410,44 @@ fn a_tolerance_holds_the_numbers_of_a_trace() {
     }
 }
 
+/// TST-4, TST-7, NUM-4. A comparison that is a value says whether it holds, and a failure to
+/// compare escapes it. A bad option comes before times that do not rise.
+#[test]
+fn a_comparison_is_a_value() {
+    let seen = Recording {
+        start: START,
+        cells: vec![(0, 1.0)],
+    };
+    let compared = |expected: f64, negated, abs, times: &[(Time, Place)]| {
+        let cells = [(0, expected)];
+        let trace = || Expected {
+            cells: &cells,
+            negated,
+            left: false,
+            within: Some(Within {
+                abs,
+                rel: 0.0,
+                at: at(7),
+            }),
+        };
+        // What a run is given reads the same, with a `Fault` for its failure (RUN-4).
+        let in_run = holds_in_run(seen.expect_timed(times, trace()));
+        let said = holds(seen.expect_timed(times, trace())).map_err(|failure| failure.to_string());
+        let in_run = in_run.map_err(|fault| TestFailure::Value(fault).to_string());
+        assert_eq!(in_run, said);
+        said
+    };
+    for (expected, near) in [(1.5, true), (2.0, false)] {
+        assert_eq!(compared(expected, false, 0.5, &[]), Ok(near));
+        assert_eq!(compared(expected, true, 0.5, &[]), Ok(!near));
+    }
+    let falling = [(1, at(1)), (0, at(2))];
+    let said = compared(1.0, false, 0.5, &falling).unwrap_err();
+    assert!(said.starts_with("demo.hgl:2: "), "{said}");
+    let said = compared(1.0, false, -1.0, &falling).unwrap_err();
+    assert_eq!(said, "demo.hgl:7: numeric.invalid_tolerance");
+}
+
 /// TST-4, TST-16. Two recordings are compared by their instants, each number within the
 /// tolerance, and the first difference is named.
 #[test]
@@ -572,7 +611,8 @@ fn a_collection_is_held_to_whole_cells_and_changes() {
 
 /// TST-16. A run that is kept for another eval has the changes of a collection alone, also
 /// where the run is written out with what it holds: that is a copy of the whole for each
-/// publication. For a trace written out it is kept.
+/// publication. For a trace written out it is kept, where the times of the whole cells are
+/// known at these alone.
 #[test]
 fn a_kept_run_has_what_its_comparison_reads() {
     use hgl_engine::Dict;
@@ -599,7 +639,9 @@ fn a_kept_run_has_what_its_comparison_reads() {
         name: "kept",
         body: |test| {
             let (alone, whole) = (texts(test, Kept::Change)?, texts(test, Kept::Whole)?);
-            Err(TestFailure::Assertion([alone, whole].concat().join("; ")))
+            let some = texts(test, Kept::At(&[1]))?;
+            let all = [alone, whole, some].concat();
+            Err(TestFailure::Assertion(all.join("; ")))
         },
     }];
     let said = [
@@ -607,40 +649,51 @@ fn a_kept_run_has_what_its_comparison_reads() {
         &format!("{}, holding {{1: 10}}", changes[0]),
         &format!("{}, holding {{1: 10, 2: 20}}", changes[1]),
         &format!("{}, holding {{1: 10, 2: 20, 3: 30}}", changes[2]),
+        &changes[0].to_owned(),
+        &format!("{}, holding {{1: 10, 2: 20}}", changes[1]),
+        &changes[2].to_owned(),
     ]
     .map(String::as_str)
     .join("; ");
     for option in [None, Some("--record")] {
         let text = results_of("kept_changes", option, &["kept"], &tests);
         assert!(text.contains(&format!("failed 0 1 {said}\n")), "{text}");
-        // The record has what is held in both runs.
+        // The record has what is held in each run.
         let written = format!("cell 0 2 {}, holding {{1: 10, 2: 20, 3: 30}}\n", changes[2]);
-        let runs = if option.is_some() { 2 } else { 0 };
+        let runs = if option.is_some() { 3 } else { 0 };
         assert_eq!(text.matches(&written).count(), runs, "{text}");
     }
+}
+
+/// A type `$name` with the names that a record has for a fixed list: of the HGL type `$ty`,
+/// whose elements are scalars of the type `$element`.
+macro_rules! described_list {
+    ($name:ident, $ty:literal, $element:literal) => {
+        struct $name;
+        impl Described for $name {
+            const NAMES: &'static hgl_engine::composite::Names = &hgl_engine::composite::Names {
+                ty: $ty,
+                kind: hgl_engine::composite::Kind::List,
+                parts: &[(
+                    "",
+                    hgl_engine::composite::Names {
+                        ty: $element,
+                        kind: hgl_engine::composite::Kind::Scalar,
+                        parts: &[],
+                    },
+                )],
+            };
+        }
+    };
 }
 
 /// TST-5, TST-8, TYPE-14, TYPE-16. One publication for a null and one for
 /// each change of a list, including before the list has a whole value.
 #[test]
 fn nullable_and_fixed_results_keep_their_publications() {
-    use hgl_engine::composite::{Kind, Leaf, Moved, Names, Row};
+    use hgl_engine::composite::{Leaf, Moved, Row};
 
-    struct Pair;
-    impl Described for Pair {
-        const NAMES: &'static Names = &Names {
-            ty: "list<i64, 2>",
-            kind: Kind::List,
-            parts: &[(
-                "",
-                Names {
-                    ty: "i64",
-                    kind: Kind::Scalar,
-                    parts: &[],
-                },
-            )],
-        };
-    }
+    described_list!(Pair, "list<i64, 2>", "i64");
     type List = PartsRecord<Row<Leaf<i64>, 2>, Pair>;
     let tests = [Test {
         name: "parts",
@@ -678,6 +731,66 @@ fn nullable_and_fixed_results_keep_their_publications() {
         "{text}"
     );
     assert!(text.contains("passed 0\n"), "{text}");
+}
+
+/// TST-4, TST-16, TYPE-9. The tolerance reaches the numbers of a nullable list and of a
+/// nullable struct. A null is met by a null alone, however wide the tolerance is.
+#[test]
+fn a_tolerance_holds_the_numbers_of_a_nullable_composite() {
+    use hgl_engine::Dict;
+    use hgl_engine::composite::{Leaf, Row};
+
+    described_list!(Single, "list<f64, 1>", "f64");
+    type Parts = Row<Leaf<f64>, 1>;
+    type Rows = NullRecord<ListRecord<f64>>;
+    fn cell(element: f64) -> NullEdit<ListEdit<f64>> {
+        NullEdit::Held(ListEdit::Whole(vec![element]))
+    }
+    fn kept(test: &mut Running<'_>, first: f64) -> Result<Recording<Rows>, TestFailure> {
+        test.keep::<Rows>(1, None, Kept::Whole, |wiring, _| {
+            let cells = vec![(0, cell(first)), (1, NullEdit::Null)];
+            let made = wiring.replay_nullable::<Dict<i64, f64>, _>(cells);
+            wiring.result(made);
+        })
+    }
+    const fn within(abs: f64) -> Option<Within> {
+        Some(Within {
+            abs,
+            rel: 0.0,
+            at: at(7),
+        })
+    }
+    fn held(seen: &Recording<Rows>, last: NullEdit<ListEdit<f64>>, abs: f64) -> TestResult {
+        seen.expect(Expected {
+            cells: &[(0, cell(1.5)), (1, last)],
+            negated: false,
+            left: false,
+            within: within(abs),
+        })
+    }
+    let tests = [Test {
+        name: "nullable",
+        body: |test| {
+            let (one, other) = (kept(test, 1.0)?, kept(test, 1.5)?);
+            held(&one, NullEdit::Null, 0.5)?;
+            assert!(held(&one, NullEdit::Null, 0.25).is_err());
+            assert!(held(&one, cell(0.0), 9.0).is_err());
+            one.compare(&other, false, within(0.5))?;
+            one.compare(&other, true, within(0.25))
+        },
+    }];
+    let text = results_of("nullable", None, &["nullable"], &tests);
+    assert_eq!(text, "start 0\npassed 0\n");
+
+    let whole = |number| PartsOrNull::<Parts, Single>::of(PartsRecord::whole(Row([number])));
+    let null = PartsOrNull::<Parts, Single>::null();
+    let met = |seen: &PartsOrNull<Parts, Single>, cell: &PartsOrNull<Parts, Single>, abs| {
+        cell.met_by(seen, &mut Tolerance::new(abs, 0.0))
+    };
+    assert!(met(&whole(1.0), &whole(1.5), 0.5));
+    assert!(!met(&whole(1.0), &whole(1.5), 0.25));
+    assert!(met(&null, &null, 0.0));
+    assert!(!met(&null, &whole(0.0), 9.0) && !met(&whole(0.0), &null, 9.0));
 }
 
 /// TST-4, TYPE-14. A date, a time and an instant are recorded as their literals, as hgraph

@@ -482,20 +482,14 @@ impl<'a> Typer<'a> {
 
         let value_names = generic_value_names(generics);
         let reported = self.results.diagnostics.len();
-        let mut values = self.named_generics(list, signature, &mut found, braces_only);
-        values.extend(self.dependent_written_values(given, signature, &sources));
-        // FN-8d, EXPR-2: a generic value rejected in the braces of a call
-        // with a pack declared for its callback, a `without` exclusion
-        // given twice among them, leaves the pack's keys unknown (ERR-9).
-        // A constant of the wrong type is read as unknown without a report
-        // here; `generic_values` reports it, below or at the early return.
-        let mistyped = values.iter().any(|(index, node)| {
-            matches!(&found[*index], Some(Argument::Constant(constant))
-                if matches!(constant.value, ConstantValue::Unknown))
-                && !program.is_field_name_argument(node.owner, node.used)
-        });
-        let rejected_generics =
-            braces_only && (self.results.diagnostics.len() != reported || mistyped);
+        let (values, rejected_generics) = self.written_generic_values(
+            list,
+            signature,
+            given,
+            (&sources, faulty, braces_only),
+            reported,
+            &mut found,
+        );
 
         // GEN-2b.1: what the call writes, then what its place expects.
         let mut decided = Sources::new(generics.len());
@@ -584,6 +578,47 @@ impl<'a> Typer<'a> {
             return self.rejected_function_call(call, read, computed, rejected_generics);
         }
         self.judge_function_call(call, read)
+    }
+
+    /// Collects named and dependent written generic value arguments and notes
+    /// whether a braces-only call already rejected one (FN-8d, EXPR-2, ERR-9).
+    fn written_generic_values(
+        &mut self,
+        list: &SourceUse,
+        signature: &Signature,
+        given: Option<&CallArguments>,
+        (sources, faulty, braces_only): (&[Option<SourceUse>], bool, bool),
+        reported: usize,
+        found: &mut [Option<Argument>],
+    ) -> (Vec<(usize, SourceUse)>, bool) {
+        let mut values = self.named_generics(list, signature, found, braces_only);
+        values.extend(self.dependent_written_values(given, signature, sources));
+        // FN-8d, EXPR-2: a generic value rejected in the braces of a call
+        // with a pack declared for its callback, a `without` exclusion
+        // given twice among them, leaves the pack's keys unknown (ERR-9).
+        // A constant of the wrong type is read as unknown without a report
+        // here; `generic_values` reports it, below or at the early return.
+        let mistyped = values.iter().any(|(index, node)| {
+            matches!(&found[*index], Some(Argument::Constant(constant))
+                if matches!(constant.value, ConstantValue::Unknown))
+                && !self
+                    .env
+                    .program
+                    .is_field_name_argument(node.owner, node.used)
+        });
+        // ERR-9: a written value that was refused where it stands is not read
+        // again for its place.
+        values.retain(|(index, node)| {
+            !(faulty
+                && sources
+                    .iter()
+                    .flatten()
+                    .any(|source| source.at() == node.at())
+                && matches!(&found[*index], Some(Argument::Constant(constant))
+                    if matches!(constant.value, ConstantValue::Unknown)))
+        });
+        let rejected = braces_only && (self.results.diagnostics.len() != reported || mistyped);
+        (values, rejected)
     }
 
     /// [`Typer::binding_place`], after what goes before it: a nullable

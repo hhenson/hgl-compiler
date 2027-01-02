@@ -1709,3 +1709,37 @@ fn a_missing_entry_can_fail_a_size() {
     );
     assert_eq!(messages(&checked), ["evaluating a list's size fails"]);
 }
+
+/// TYPE-10, GEN-7l, ERR-9 (#5827): a list size that divides by a dictionary
+/// entry keeps its symbolic expression while the entry's type is still unknown,
+/// so a zero divisor reports `constant.failure` at the struct application or
+/// call, both for a direct key and for a deferred comparison key.
+#[test]
+fn a_list_size_dividing_by_a_dictionary_entry_reports_constant_failure() {
+    let checked = module(concat!(
+        "enum Tone { dark, light }\n",
+        "const WIDTHS: dict<bool, i64> = {true: 0, false: 1}\n",
+        "impl const fn compare_(lhs: Tone, rhs: Tone) -> CmpResult => .greater\n",
+        "struct Row<const N: Tone> { items: list<i64, (1 // WIDTHS[N > Tone.light])> }\n",
+        "const fn given<const N: Tone>() -> list<i64, (1 // WIDTHS[N > Tone.light])>? => null\n",
+        "struct ByKey<const B: bool> { items: list<i64, (1 // WIDTHS[B])> }\n",
+        "const fn by_key<const B: bool>() -> list<i64, (1 // WIDTHS[B])>? => null\n",
+        "fn calls(x: Row<Tone.dark>) {}\n",
+        "const fn made() -> bool => given<Tone.dark>() == null\n",
+        "fn bad_key(x: ByKey<true>) {}\n",
+        "const fn bad_call() -> bool => by_key<true>() == null\n",
+        "fn good_key(x: ByKey<false>) {}\n",
+        "const fn good_call() -> bool => by_key<false>() == null\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:9:13 type/constant.failure TYPE-10",
+            "m.hgl:10:28 type/constant.failure TYPE-10",
+            "m.hgl:11:15 type/constant.failure TYPE-10",
+            "m.hgl:12:32 type/constant.failure TYPE-10",
+        ],
+        "{}",
+        checked.report
+    );
+}

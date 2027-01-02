@@ -286,6 +286,8 @@ pub struct Table<K, E = ()> {
     slots: Blocks<Slot<K, E>>,
     index: Index,
     free: u32,
+    /// How many slots are currently linked on `free`.
+    free_count: u32,
     /// Slots whose key has [another](Table::relocate) since this cycle, linked as
     /// the free ones are.
     vacated: u32,
@@ -303,13 +305,20 @@ pub struct Table<K, E = ()> {
     invalidated: bool,
     /// Whether this evaluation invalidated an entry, so that a write asks for it.
     barred: bool,
+    /// TYPE-9. Whether the nullable that this is holds a null. It has no valid entry then
+    /// (a nullable list grown with empty slots alone can still hold those empty positions).
+    null: bool,
+    /// TYPE-9, TYPE-16e. Whether the nullable held a null before this cycle's first walk,
+    /// so leaving null reports list sizes relative to no published positions.
+    was_null: bool,
 }
 
 registered! {
     [K: 'static + Send + Sync, E: 'static + Send + Sync] Table<K, E> {
         Self {
-            identity, revision, slots, index, free, vacated, held, valid, open, keys_at,
-            entries_at, touched, net, keyed, later, again, wrote, invalidated, barred,
+            identity, revision, slots, index, free, free_count, vacated, held, valid, open,
+            keys_at, entries_at, touched, net, keyed, later, again, wrote, invalidated, barred,
+            null, was_null,
         }
     }
 }
@@ -320,10 +329,23 @@ impl<K: Stored + Eq + Hash + Default> Default for Table<K> {
     }
 }
 
+/// The most slots a table can hold: all numbers below [`LEFT`](crate::outer::LEFT), or
+/// fewer where a test sets a smaller limit.
+#[inline]
+fn max_slots() -> u32 {
+    #[cfg(test)]
+    return crate::trial::max_slots().min(crate::outer::LEFT);
+    #[cfg(not(test))]
+    crate::outer::LEFT
+}
+
 // Slot numbers and the 23-bit generation are separate (END-10).
 #[inline]
 fn check_slot(at: u32) {
-    assert!(crate::outer::is_slot(at), "table slot limit exceeded");
+    assert!(
+        at < max_slots() && crate::outer::is_slot(at),
+        "table slot limit exceeded"
+    );
 }
 
 fn hash<K: Hash>(key: &K) -> u32 {
@@ -362,6 +384,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
             slots: Blocks::default(),
             index: Index::default(),
             free: NONE,
+            free_count: 0,
             vacated: NONE,
             held: 0,
             valid: 0,
@@ -376,6 +399,8 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
             wrote: false,
             invalidated: false,
             barred: false,
+            null: false,
+            was_null: false,
         }
     }
 
@@ -393,6 +418,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
             slots: self.slots.clone(),
             index: self.index.clone(),
             free: self.free,
+            free_count: self.free_count,
             vacated: self.vacated,
             held: self.held,
             valid: self.valid,
@@ -407,6 +433,8 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
             wrote: self.wrote,
             invalidated: self.invalidated,
             barred: self.barred,
+            null: self.null,
+            was_null: self.was_null,
         }
     }
 
@@ -426,6 +454,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
         if !self.again {
             self.drain(release);
             self.open = now;
+            self.was_null = self.null;
         } else {
             for at in &self.later.touched {
                 record(Field::Touched, at);
@@ -468,6 +497,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
                 if word.state & RETIRED == 0 {
                     word.hash = self.free;
                     self.free = at;
+                    self.free_count += 1;
                 }
             }
         }
@@ -481,6 +511,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
             if slot.word.state & RETIRED == 0 {
                 slot.word.hash = self.free;
                 self.free = at;
+                self.free_count += 1;
             }
             at = next;
         }
@@ -591,6 +622,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
             let at = self.free;
             let slot = &mut self.slots[at];
             self.free = std::mem::replace(&mut slot.word.hash, hash);
+            self.free_count -= 1;
             slot.key = key;
             at
         } else {
@@ -839,10 +871,25 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
         (net.entries != 0, net.keys != 0 || keyed != 0)
     }
 
-    /// TIME-9, MAP-10. Whether the edits so far leave a value: a valid entry,
+    /// TIME-9, MAP-10. Whether the edits so far leave a value: a held null, a valid entry,
     /// or no key at all.
     fn has_value(&self) -> bool {
-        !self.invalidated && (self.valid != 0 || self.held == 0)
+        !self.invalidated && (self.null || self.valid != 0 || self.held == 0)
+    }
+
+    /// How many slots this table can hold at most, bounded by the reserved slot marks and
+    /// the block allocator's address space.
+    pub(crate) fn slot_limit(&self) -> u32 {
+        let bytes = isize::MAX as usize / size_of::<Slot<K, E>>();
+        max_slots().min(u32::try_from(bytes).unwrap_or(u32::MAX))
+    }
+
+    /// How many more slots [`allocate`](Self::allocate) can hand out before hitting the slot
+    /// limit.
+    pub(crate) fn available_slots(&self) -> u32 {
+        self.slot_limit()
+            .saturating_sub(self.slots.len())
+            .saturating_add(self.free_count)
     }
 
     /// When a key last came or went, here or in an entry. Only two answers
@@ -949,6 +996,7 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
     pub fn invalidate_all(&mut self) {
         self.remove_all();
         self.invalidated = true;
+        self.null = false;
     }
 
     /// The key at a held slot or one removed in this cycle.
@@ -1091,5 +1139,35 @@ impl<K: Eq + Hash + Default, E: Default> Table<K, E> {
             self.slots[at].word.state
         };
         change(state)
+    }
+}
+
+impl<E: Default> Table<i64, E> {
+    /// Whether entering every position in `start..end` fits within the table's slot limit
+    /// without panicking.
+    pub(crate) fn can_grow_positions(&self, start: i64, end: i64) -> bool {
+        if end <= start {
+            return true;
+        }
+        let limit = self.slot_limit();
+        if end > i64::from(limit) {
+            return false;
+        }
+        let needed = (end - start) as u64;
+        let available = u64::from(self.available_slots());
+        if needed <= available {
+            return true;
+        }
+        if needed > available + self.touched.len() as u64 {
+            return false;
+        }
+        let reusable = self
+            .touched
+            .iter()
+            .filter(|&&at| {
+                !self.held(at) && !self.retired(at) && (start..end).contains(self.key(at))
+            })
+            .count() as u64;
+        needed <= available + reusable
     }
 }

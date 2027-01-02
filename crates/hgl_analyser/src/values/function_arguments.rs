@@ -2133,70 +2133,72 @@ fn reflected_arguments<'a>(
     let result_shapes: Vec<_> = inputs
         .known_result_shapes(template, node.bare_function() || written_shape.is_some())
         .collect();
-    let choices: Vec<_> = supplied
-        .iter()
-        .zip(&parameters)
-        .map(|((key, value), parameter)| {
-            let unchanged = || vec![MemberReading::unchanged(&value.ty)];
-            let Some(evidence) = evidence else {
-                return unchanged();
-            };
-            let slot = key.public_parameter(public);
-            let name = key
-                .name()
-                .or_else(|| slot.map(|slot| public.parameters[slot].name.as_str()));
-            let position = match key {
-                Key::Position(position) => position.checked_sub(fixed),
-                _ => None,
-            };
-            let fixed_type = slot.and_then(|slot| {
-                let before = public.parameters[..slot]
-                    .iter()
-                    .filter(|parameter| !parameter.configuration)
-                    .count();
-                template
-                    .ordinary_parameters()
-                    .nth(before)
-                    .map(FunctionParameter::ty)
-                    .filter(|ty| whole(ty))
+    let mut choices = Vec::with_capacity(supplied.len());
+    for ((key, value), parameter) in supplied.iter().zip(&parameters) {
+        let unchanged = || vec![MemberReading::unchanged(&value.ty)];
+        let Some(evidence) = evidence else {
+            choices.push(unchanged());
+            continue;
+        };
+        let slot = key.public_parameter(public);
+        let name = key
+            .name()
+            .or_else(|| slot.map(|slot| public.parameters[slot].name.as_str()));
+        let position = match key {
+            Key::Position(position) => position.checked_sub(fixed),
+            _ => None,
+        };
+        let fixed_type = slot.and_then(|slot| {
+            let before = public.parameters[..slot]
+                .iter()
+                .filter(|parameter| !parameter.configuration)
+                .count();
+            template
+                .ordinary_parameters()
+                .nth(before)
+                .map(FunctionParameter::ty)
+                .filter(|ty| whole(ty))
+        });
+        // FN-17: an operator already declares a whole input
+        // when its public parameter has the actual argument type.
+        let fixed_type = fixed_type.or_else(|| {
+            let ty = &public.parameters[slot?].ty;
+            (declared_shape.is_none() && same_type(ty, &value.ty) == Some(true)).then_some(ty)
+        });
+        if declared_shape.is_some() && parameter.is_none() {
+            choices.push(unchanged());
+            continue;
+        }
+        // A fixed callback input still determines shared generics
+        // of the enclosing call, such as a keyed map's K (GEN-3).
+        let mut readings = evidence
+            .readings(name, position, &value.ty, &mut || typer.may_reread())
+            .map_err(|_| ())?;
+        if let Some(fixed) = fixed_type {
+            readings.retain(|reading| {
+                reading
+                    .evidence_type()
+                    .is_none_or(|ty| same_type(fixed, ty) != Some(false) || typer.admits(fixed, ty))
             });
-            // FN-17: an operator already declares a whole input
-            // when its public parameter has the actual argument type.
-            let fixed_type = fixed_type.or_else(|| {
-                let ty = &public.parameters[slot?].ty;
-                (declared_shape.is_none() && same_type(ty, &value.ty) == Some(true)).then_some(ty)
+        }
+        if let Some((shape, parameter)) = shape.zip(*parameter) {
+            readings.retain(|reading| {
+                reading.evidence_type().is_none_or(|actual| {
+                    shape.fits(
+                        typer,
+                        public,
+                        std::iter::once((parameter, actual)),
+                        result_shapes.iter().copied(),
+                    )
+                })
             });
-            if declared_shape.is_some() && parameter.is_none() {
-                return unchanged();
-            }
-            // A fixed callback input still determines shared generics
-            // of the enclosing call, such as a keyed map's K (GEN-3).
-            let mut readings = evidence.readings(name, position, &value.ty);
-            if let Some(fixed) = fixed_type {
-                readings.retain(|reading| {
-                    reading.evidence_type().is_none_or(|ty| {
-                        same_type(fixed, ty) != Some(false) || typer.admits(fixed, ty)
-                    })
-                });
-            }
-            if let Some((shape, parameter)) = shape.zip(*parameter) {
-                readings.retain(|reading| {
-                    reading.evidence_type().is_none_or(|actual| {
-                        shape.fits(
-                            typer,
-                            public,
-                            std::iter::once((parameter, actual)),
-                            result_shapes.iter().copied(),
-                        )
-                    })
-                });
-            }
-            if readings.is_empty() {
-                return unchanged();
-            }
+        }
+        choices.push(if readings.is_empty() {
+            unchanged()
+        } else {
             readings
-        })
-        .collect();
+        });
+    }
     // Even one reading of the inputs can leave several results of a
     // partially written operator. Check the complete candidate (FN-17).
     let operator_trial = match target {
@@ -2257,7 +2259,10 @@ fn reflected_arguments<'a>(
                 stopped = step.again && !typer.may_reread();
                 return !stopped;
             };
+            // EXPR-5: an operator search whose allowance runs out stops as
+            // `ReadingFailure::Limit` instead of falling back to types alone.
             if !typer.may_reread() {
+                stopped = true;
                 return false;
             }
             if !step.whole_call {
@@ -2293,7 +2298,12 @@ fn reflected_arguments<'a>(
                             unknown || !matches.is_empty()
                         }
                     });
-                return typer.take_back(mark, false) && possible;
+                let clean = typer.take_back(mark, false);
+                if (!clean || !possible) && typer.rereads == 0 {
+                    stopped = true;
+                    return false;
+                }
+                return clean && possible;
             }
             let place = inputs.requested_result(node, template, &shapes);
             let open_result = open_result(template, place);
@@ -2337,6 +2347,10 @@ fn reflected_arguments<'a>(
                 unknown || !admitted.is_empty()
             });
             typer.take_back(mark, false);
+            if !possible && typer.rereads == 0 {
+                stopped = true;
+                return false;
+            }
             possible
         });
         if stopped {

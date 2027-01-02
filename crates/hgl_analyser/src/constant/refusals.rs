@@ -7,7 +7,7 @@
 //! repeats a member or a key (EXPR-9). The types here hold that reason
 //! until the place that needs the constant reports it.
 
-use hgl_diagnostics::{Category, Diagnostic, Location};
+use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use crate::codes;
 use crate::types::Type;
@@ -213,9 +213,40 @@ impl Repeated {
     pub(crate) fn placed_in(&self, report: Diagnostic) -> Diagnostic {
         let (first, again) = self.places;
         report
-            .with_related(again, "this is the same constant as an earlier one")
+            .with_related(again, REPEATED_HERE)
             .with_related(first, "first written here")
     }
+}
+
+/// What the report of a repeat says of the second place ([`Repeated::placed_in`]).
+const REPEATED_HERE: &str = "this is the same constant as an earlier one";
+
+/// The two places that [`Repeated::placed_in`] put in `report`, the repeated
+/// one first. `None` for a report of anything else.
+pub(crate) fn repeated_places(report: &Diagnostic) -> Option<(Location, Location)> {
+    let labels = &report.related;
+    let again = labels
+        .iter()
+        .position(|label| label.message == REPEATED_HERE)?;
+    Some((labels[again].location, labels.get(again + 1)?.location))
+}
+
+/// ERR-9: which of `diagnostics` tells at `at` the repeated member or key that
+/// `report` tells. The call that makes an instance and the instance's own
+/// body can both find it, each with its own words: it is the same one where
+/// both places are the same. One member can repeat another one in each of two
+/// instances, and those are two faults.
+pub(crate) fn repeat_told(
+    diagnostics: &Diagnostics,
+    report: &Diagnostic,
+    at: Location,
+) -> Option<usize> {
+    let places = repeated_places(report)?;
+    diagnostics.as_slice().iter().position(|earlier| {
+        earlier.code == report.code
+            && earlier.primary == at
+            && repeated_places(earlier) == Some(places)
+    })
 }
 
 /// Whether one of two places holds the other.
@@ -270,8 +301,9 @@ impl NoDefault {
     }
 }
 
-/// How evaluating a constant can fail, for each report of it here.
-const FAILURES: &str = "an operation in it is out of its type's range, divides by zero, names no \
+/// How evaluating a constant can fail, for each report of it here and that of
+/// a constant its place requires (`values::constants`).
+pub(crate) const FAILURES: &str = "an operation in it is out of its type's range, divides by zero, names no \
                         member of its enum, reads what a list, a text, a `bytes` or a \
                         dictionary does not hold, or repeats a member of a set or a key of a \
                         dictionary";

@@ -17,8 +17,9 @@ use hgl_analyser::Type;
 use hgl_analyser::hir::{Argument, EndpointOperation, Expr, ExprKind, LocalId, Value as Literal};
 use hgl_analyser::{Constant, ConstantValue};
 
-/// What a typed value of a set, a dictionary or a change of one is, a list made by a loop,
-/// and an `invalidate` of an `out` that is one of these or a scalar.
+/// What a typed value of a set, a dictionary or a change of one or of a list that grows is,
+/// a list made by a loop, and an `invalidate` of an `out` that is one of these or a scalar.
+/// A list written out is a [`Make`](super::Make).
 #[derive(Debug, Clone)]
 pub enum Collection {
     /// The members of a set written out, in the order of evaluation (EXPR-2). Two
@@ -44,7 +45,7 @@ pub enum Collection {
     /// value is a `result` and that of the input is not.
     Received(LocalId),
     /// It gives nothing, and takes the value of `out` away, or of the entry of `out`
-    /// that has this key (END-4, END-11).
+    /// that has this key or is at this position (END-4, END-11).
     Invalidate(Option<Box<Value>>),
 }
 
@@ -71,6 +72,8 @@ pub enum Changes {
     Given,
     /// `removed`.
     Removed,
+    /// `size_modified` of a list (TYPE-16e).
+    Size,
 }
 
 /// What the change of a struct, a tuple or a fixed list does (TYPE-16d).
@@ -100,9 +103,15 @@ fn counted(size: &Constant) -> Option<usize> {
     }
 }
 
-/// Whether `ty` is a set or a dictionary itself, and not an `atomic` one.
+/// Whether `ty` is a set, a dictionary or a list that grows itself, and not an `atomic`
+/// one.
 fn keyed(ty: &Type) -> bool {
-    matches!(ty, Type::Set(_) | Type::Dict { .. })
+    matches!(ty, Type::Set(_) | Type::Dict { .. }) || grows(ty)
+}
+
+/// TYPE-10. Whether `ty` is a list that grows.
+pub(super) fn grows(ty: &Type) -> bool {
+    matches!(ty, Type::List { size: None, .. })
 }
 
 impl Values<'_> {
@@ -148,6 +157,7 @@ impl Values<'_> {
                     let property = match argument.parameter? {
                         0 => Changes::Given,
                         1 => Changes::Removed,
+                        2 => Changes::Size,
                         _ => return None,
                     };
                     Some((property, self.apart(&argument.value)))
@@ -290,7 +300,13 @@ impl Values<'_> {
         is_out(self.locals, local) && matches!(self.locals[local].ty, Type::Dict { .. })
     }
 
-    /// `out` and the key, where `place` is an entry of the dictionary that `out` is.
+    /// Whether `local` is `out`, and a list that grows.
+    fn listed_out(&self, local: LocalId) -> bool {
+        is_out(self.locals, local) && grows(&self.locals[local].ty)
+    }
+
+    /// `out` and the key, where `place` is an entry of the dictionary that `out` is, or the
+    /// index, where that is a list that grows.
     fn out_entry<'e>(&self, place: &'e Expr) -> Option<(LocalId, &'e Expr)> {
         let path = read_path(place)?;
         let Root::Local(root) = path.root else {
@@ -305,16 +321,23 @@ impl Values<'_> {
             {
                 Some((root, key))
             }
+            endpoints::Read::Position(index)
+                if self.listed_out(root) && !key_before_parent(step.base, index) =>
+            {
+                Some((root, index))
+            }
             _ => None,
         }
     }
 
-    /// TIME-7: a part of a fixed output, `out[key] = value` and `out[key].field = value`, whose key and indexes
+    /// TIME-7: a part of a fixed output, `out[index] = value` of a list that grows,
+    /// `out[key] = value` and `out[key].field = value`, whose key and indexes
     /// are evaluated before the value (EXPR-2).
     pub(super) fn part_write(&self, place: &Expr, value: &Expr) -> Option<StatementKind> {
         let (root, steps) = self.place(place)?;
         let parts = match steps.as_slice() {
             [Step::Key(_), parts @ ..] if self.keyed_out(root) => parts,
+            [Step::Position(_)] if self.listed_out(root) => &[],
             parts if self.output_parts(root) => parts,
             _ => return None,
         };
@@ -352,6 +375,7 @@ impl Values<'_> {
                 root,
                 path,
                 asks: Some(EndpointOperation::Invalidate),
+                nullable: false,
                 admitted: true,
             };
             return Some(StatementKind::Do {

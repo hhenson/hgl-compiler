@@ -5,7 +5,7 @@ use crate::values::operands::SourceOperands;
 use crate::values::written::OperandUses;
 use easy_ext::ext;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Diagnostics, Location};
 
@@ -18,7 +18,7 @@ use crate::body::{
 };
 use crate::program::{Binding, Declaration, LocalKind, Module, Program};
 use crate::program_tables::{Index, InstanceSites};
-use crate::types::{Argument, CallArguments, Signature, Type, WrittenType};
+use crate::types::{Argument, CallArguments, NamedKind, Signature, Type, WrittenType};
 
 /// Immutable lexical facts shared across readers in this module (GEN-7).
 #[derive(Clone, Copy)]
@@ -304,6 +304,29 @@ pub(super) struct Projected {
     /// they are with the arguments in place. What else is asked of one, such
     /// as the `requires` of a struct in it (GEN-3), does not turn on the size.
     pub(super) faulty_sizes: HashMap<TermKey, Type>,
+    /// ERR-9, GEN-7j: annotations in unjudged branches whose written type can
+    /// still fail a size check once a loop pass supplies its bindings (#5925).
+    pub(super) branch_size_candidates: HashSet<TermKey>,
+}
+
+/// TYPE-10, TYPE-11: whether `ty` contains a list size, a window, or a struct
+/// application that can still fail a size check once a loop pass supplies its
+/// bindings.
+fn may_fail_size_in_pass(ty: &Type) -> bool {
+    ty.any_part(
+        &|part| {
+            matches!(
+                part,
+                Type::List { size: Some(_), .. }
+                    | Type::RollingWindow { .. }
+                    | Type::Named {
+                        kind: NamedKind::Struct,
+                        ..
+                    }
+            )
+        },
+        &|_| false,
+    )
 }
 
 impl Projected {
@@ -323,7 +346,10 @@ impl Projected {
     /// the instance's arguments in place (TYPE-10, TYPE-11). The reader
     /// of the arm tells the fault where the type is written. That a value does
     /// not fit such a type only follows from it, and is not told. The type
-    /// itself stays in [`Self::faulty_sizes`].
+    /// itself stays in [`Self::faulty_sizes`]. Annotations in those arms whose
+    /// written type can still fail in a later loop pass are kept in
+    /// [`Self::branch_size_candidates`] so pass reads need not rescan `owner`
+    /// (#5925).
     pub(super) fn forget_faulty_sizes(
         &mut self,
         program: &Program,
@@ -336,6 +362,11 @@ impl Projected {
         for branch in unjudged_branches(program, owner) {
             let read = |key: TermKey| self.annotations.iter().any(|(at, _)| *at == key);
             let mut faulty = program.types_in_branch(branch, read).types;
+            for &(key, written) in &faulty {
+                if !self.faulty_sizes.contains_key(&key) && may_fail_size_in_pass(&written.ty) {
+                    self.branch_size_candidates.insert(key);
+                }
+            }
             faulty.retain(|(_, written)| at_fault(written));
             for (key, ty) in &mut self.annotations {
                 let key = *key;
@@ -344,6 +375,7 @@ impl Projected {
                 {
                     let projected = std::mem::replace(ty, Type::Unknown);
                     self.faulty_sizes.insert(key, projected);
+                    self.branch_size_candidates.remove(&key);
                 }
             }
         }
@@ -480,6 +512,7 @@ pub(super) fn project_instance(
         absent_type_uses,
         guarded_pack_faults,
         faulty_sizes: HashMap::new(),
+        branch_size_candidates: HashSet::new(),
     }
 }
 

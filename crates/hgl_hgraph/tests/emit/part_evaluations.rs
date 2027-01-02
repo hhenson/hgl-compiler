@@ -382,6 +382,31 @@ fn source_positions_alone_keep_a_lent_output_in_order() {
     assert!(!nested.contains("argument_"), "{nested}");
 }
 
+/// FN-15: the view of a part is a temporary, which the `E&` of a provider does not take, so
+/// it is held also where nothing keeps the arguments in order. `lent_outputs_tests.cpp`
+/// compiles and runs the node that is given `x` and `y`.
+#[test]
+fn a_part_that_a_native_writes_is_always_held() {
+    for given in ["1, 2", "x, y"] {
+        let body = format!("out[0] = 1\n        set_both(out[0], {given})");
+        let node = lending_node("tuple<i64, i64>", &body, false);
+        let shown = unplaced(&node).replace("; ", ";\n");
+        let view = " = ::hglrt::child<0>(out_);";
+        let call = "::hglrt::fn_set_both(argument_";
+        super::in_order(&node, &["auto&& argument_", view, call]);
+        if given == "x, y" {
+            let compiled = unplaced(hgl_test_paths::fixture!(
+                "runtime/hgraph/tests/lent_outputs.inc"
+            ));
+            let written = format!("namespace part_alone\n{{\n{}}}\n", unplaced(&node));
+            assert!(
+                compiled.contains(&written),
+                "lent_outputs.inc has another `part_alone` than\n{shown}"
+            );
+        }
+    }
+}
+
 /// The C++ of the module `m` in `source`, which reports nothing: a program with a
 /// core native `peek` that borrows an endpoint, and a runtime that defines it. `case`
 /// names the case in a failure.
