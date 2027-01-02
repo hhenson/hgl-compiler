@@ -431,24 +431,10 @@ test heads { assert eval head(["née", "x", ""]) == ["n", "x", ""] }
 
 /// TYPE-2, NATIVE-7 (#5738): `time_after_midnight`, which the pinned core does not declare
 /// yet, in value code and for a connection. A duration of a day or more, or below zero, fails.
+/// Its declaration stands beside the pinned core: see [`Checked::prepare_beside_core`].
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn a_time_after_midnight_compiles_and_runs() {
-    let times = "module core part times
-native const fn time_after_midnight(since: duration) -> time
-
-export const fn day_time(since: duration) -> time => time_after_midnight(since)
-export fn day_times(since: duration) -> time => time_after_midnight(since)
-";
-    let source = r#"module m
-test times {
-    assert day_time(0us) == @00:00 && day_time(9h + 30m) == @09:30
-    assert day_time(24h - 1us) == @23:59:59.999999
-    assert raises("numeric.out_of_range") { day_time(24h) }
-    assert raises("numeric.out_of_range") { day_time(-1us) }
-}
-test clocks { assert eval day_times([0us, 9h + 30m]) == [@00:00, @09:30] }
-"#;
     let expected = "target hgl-rust
 test m::times
 passed
@@ -460,9 +446,52 @@ ended
 passed
 ";
     let directory = scratch();
-    let files = [("m.hgl", source), ("times.hgl", times)];
-    assert_eq!(record(directory.path(), &files), expected);
+    let root = directory.path().join("hgl");
+    write_files(&root, &TIMES);
+    let args = arguments(&root, &directory.path().join("w"));
+    let checked = Checked::prepare_beside_core(&args);
+    let (outcomes, record) = recorded_of(&args, checked, directory.path());
+    let said: Vec<_> = outcomes.iter().map(said).collect();
+    assert_eq!(said, ["passed"; 2]);
+    assert_eq!(record, expected);
 }
+
+/// TYPE-2, NATIVE-7, UNIT-11 (#5920). The program of the test before this one checks beside
+/// the pinned core, and the target writes both of its tests.
+#[test]
+fn a_time_after_midnight_is_written() {
+    let directory = scratch();
+    let root = directory.path().join("hgl");
+    write_files(&root, &TIMES);
+    let checked = Checked::prepare_beside_core(&arguments(&root, &root));
+    let cases = ["m::clocks", "m::times"].map(|name| (name.to_owned(), None));
+    assert_eq!(executable_cases_of(checked), Ok(cases.into()));
+}
+
+/// What `a_time_after_midnight_compiles_and_runs` runs, with its part of core.
+const TIMES: [(&str, &str); 2] = [
+    (
+        "m.hgl",
+        r#"module m
+test times {
+    assert day_time(0us) == @00:00 && day_time(9h + 30m) == @09:30
+    assert day_time(24h - 1us) == @23:59:59.999999
+    assert raises("numeric.out_of_range") { day_time(24h) }
+    assert raises("numeric.out_of_range") { day_time(-1us) }
+}
+test clocks { assert eval day_times([0us, 9h + 30m]) == [@00:00, @09:30] }
+"#,
+    ),
+    (
+        "times.hgl",
+        "module core part times
+native const fn time_after_midnight(since: duration) -> time
+
+export const fn day_time(since: duration) -> time => time_after_midnight(since)
+export fn day_times(since: duration) -> time => time_after_midnight(since)
+",
+    ),
+];
 
 /// TYPE-5, TYPE-7, TYPE-24, EXPR-2, EXPR-17, IDX-8 (#5306): fields left out, lists made by a
 /// loop, properties of scalars and members made from a value, in value functions, hooks, a

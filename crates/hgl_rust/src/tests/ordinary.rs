@@ -159,7 +159,8 @@ const fn boxed(x: i64) -> Box<i64> => Box<i64>(value: x)
 }
 
 /// TYPE-5, CTRL-10, FN-14: a default can be a block. One that makes other structs is written out
-/// with their defaults, up to a count, also where a function written in place makes them.
+/// with their defaults, up to a count, also where a function written in place makes them. A
+/// field that is null because it has no default is none of them.
 #[test]
 fn a_default_is_written_out_up_to_a_count() {
     for (before, after) in [("", ""), ("(fn(v: i64) => ", ")(1)")] {
@@ -170,6 +171,7 @@ struct A0 {
         let half = 2
         half + 1
     }
+    note: str?
 }
 ",
         );
@@ -181,6 +183,9 @@ struct A0 {
         let (text, said) = module(&format!("{source}const fn short() -> i64 => A2().x\n"));
         assert_eq!(said, [""; 0]);
         assert_eq!(text.matches("let half: i64 = 2_i64;").count(), 4, "{text}");
+        // 1023 defaults, and 512 fields that are null.
+        let (_, said) = module(&format!("{source}const fn most() -> i64 => A9().x\n"));
+        assert_eq!(said, [""; 0]);
         let (_, said) = module(&format!("{source}const fn long() -> i64 => A14().x\n"));
         let reason = crate::reasons::NESTED_DEFAULTS.text;
         assert!(
