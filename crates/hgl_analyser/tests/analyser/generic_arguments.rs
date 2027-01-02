@@ -1150,6 +1150,11 @@ instantiate optional_first<null> #! type/type.mismatch EXPR-5
 const fn open_parts<T, U, N>() -> tuple<Held<tuple<T, str>, N>, Held<tuple<i64, U>, N>>? => null
 instantiate open_parts<_, _, (1, "a")>
 instantiate open_parts<_, _, ("a", "a")> #! type/type.mismatch EXPR-5
+const fn boxed_and_optional<N>() -> tuple<Held<any, N>, Held<i64?, N>>? => null
+instantiate boxed_and_optional<1>
+instantiate boxed_and_optional<null> #! type/type.mismatch EXPR-5
+const fn boxed_optional<N>() -> tuple<Held<any?, N>, Held<i64?, N>>? => null
+instantiate boxed_optional<1>, boxed_optional<null>
 "#,
     );
 }
@@ -1188,6 +1193,10 @@ fn a_pack_in_a_place_hides_no_wrong_fixed_entry() {
 instantiate first<(7, 1)> #! type/type.mismatch EXPR-5
 instantiate first<("a", 1)>, first<("a",)>, first<("a", 1, true)>
 instantiate first<("a", 1), i64>
+instantiate first<("a", 1, true), _>
+instantiate first<(7, 1, true), _> #! type/type.mismatch EXPR-5
+instantiate first<("a", 1, true), _, bool>
+instantiate first<("a", 1, 7), _, bool> #! type/type.mismatch EXPR-5
 instantiate first<("a", 1), str> #! type/type.mismatch EXPR-5
 instantiate first<("a", 1), i64, i64> #! type/type.mismatch EXPR-5
 instantiate first<1> #! type/type.mismatch EXPR-5

@@ -464,7 +464,7 @@ fn spread_places(
         return types;
     }
     let written: Vec<_> = (packs.iter())
-        .filter(|pack| !pack.types.is_empty())
+        .filter(|pack| !matches!(pack.types.as_slice(), [] | [Type::Unknown | Type::Hole]))
         .map(|pack| (generics[pack.parameter].at, pack.types.clone()))
         .collect();
     let actual = typer.own_constant_type(node);
@@ -665,28 +665,28 @@ fn hold_to_places(
 /// structs it is the one that inherits from the other, or the type of the value
 /// at `node` where that inherits from both, so a `null` is of no two others.
 fn common_place(typer: &Typer<'_>, node: Written<'_>, left: &Type, right: &Type) -> Option<Type> {
-    use crate::constant::{non_null, struct_place};
-    let is_any = |ty: &Type| *non_null(ty) == Type::Scalar(Scalar::Any);
-    match (is_any(left), is_any(right)) {
-        (true, false) => return Some(right.clone()),
-        (false, true) => return Some(left.clone()),
-        _ => {}
-    }
+    use crate::constant::{non_null, struct_place, unknown};
     let (one, other) = (non_null(left), non_null(right));
-    let common = common_part(one, other).or_else(|| {
-        if !struct_place(one) || !struct_place(other) {
-            return None;
-        }
-        if typer.inherits(one, other) {
-            return Some(one.clone());
-        }
-        if typer.inherits(other, one) {
-            return Some(other.clone());
-        }
-        let own = typer.own_constant_type(node)?;
-        let own = non_null(&own);
-        (typer.inherits(own, one) && typer.inherits(own, other)).then(|| own.clone())
-    })?;
+    let common = if *one == Type::Scalar(Scalar::Any) && !unknown(other) {
+        other.clone()
+    } else if *other == Type::Scalar(Scalar::Any) && !unknown(one) {
+        one.clone()
+    } else {
+        common_part(one, other).or_else(|| {
+            if !struct_place(one) || !struct_place(other) {
+                return None;
+            }
+            if typer.inherits(one, other) {
+                return Some(one.clone());
+            }
+            if typer.inherits(other, one) {
+                return Some(other.clone());
+            }
+            let own = typer.own_constant_type(node)?;
+            let own = non_null(&own);
+            (typer.inherits(own, one) && typer.inherits(own, other)).then(|| own.clone())
+        })?
+    };
     let both = matches!((left, right), (Type::Nullable(_), Type::Nullable(_)));
     Some(match both {
         true => Type::Nullable(Box::new(common)),
@@ -712,7 +712,7 @@ fn common_part(left: &Type, right: &Type) -> Option<Type> {
             let size = match (size, other_size) {
                 (Some(one), Some(two)) => match one.value.same(&two.value) {
                     Some(false) => return None,
-                    _ if crate::constant::contains_unknown(&one.value) => Some(two),
+                    _ if one.value.key().is_none() => Some(two),
                     _ => Some(one),
                 },
                 (one, two) => one.as_ref().or(two.as_ref()),
@@ -772,9 +772,7 @@ fn filled(left: &Type, right: &Type) -> Type {
         ) if arguments.len() == others.len() => {
             let argument = |(one, other): (&Argument, &Argument)| match (one, other) {
                 (Argument::Type(one), Argument::Type(other)) => Argument::Type(filled(one, other)),
-                (Argument::Constant(constant), _)
-                    if crate::constant::contains_unknown(&constant.value) =>
-                {
+                (Argument::Constant(constant), _) if constant.value.key().is_none() => {
                     other.clone()
                 }
                 _ => one.clone(),
@@ -788,7 +786,7 @@ fn filled(left: &Type, right: &Type) -> Type {
                 kind: *kind,
             }
         }
-        _ if whole(left) => left.clone(),
+        _ if closed(left) => left.clone(),
         _ => right.clone(),
     }
 }
