@@ -108,7 +108,9 @@ test a_skipped_reading_stays_out_of_the_average {
 
 /** A mean that no short decimal gives exactly is compared within a tolerance (TST-4, NUM-4). */
 test a_mean_is_close_to_its_rounded_value {
-    assert eval accepted_mean([1.0, 2.0, 2.0], [true, true, true]) =={abs: 0.01} [1.0, 1.5, 1.67]
+    let means = eval accepted_mean([1.0, 2.0, 2.0], [true, true, true])
+    let close = means =={abs: 0.01} [1.0, 1.5, 1.67]
+    assert close && means != [1.0, 1.5, 1.67]
 }
 
 # TIME-7, TYPE-11. The same for a window by itself.

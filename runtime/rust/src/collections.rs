@@ -248,16 +248,16 @@ impl<K: Key, V, C> Record<DictDelta<K, C>, (K, V)> {
         held.is_some_and(|held| close_entries(held, entries, within, K::literal, close))
     }
 
-    /// Whether it published this change.
+    /// Whether it published this change. The entries come before the keys that went, as on
+    /// hgraph: two numbers that are too far apart are named also where these differ too.
     fn changed_by(&self, delta: &DictDelta<K, C>, within: &mut Tolerance, close: Close<C>) -> bool {
-        same_members(&self.change.removed, &delta.removed)
-            && close_entries(
-                &self.change.updated,
-                &delta.updated,
-                within,
-                K::literal,
-                close,
-            )
+        close_entries(
+            &self.change.updated,
+            &delta.updated,
+            within,
+            K::literal,
+            close,
+        ) && same_members(&self.change.removed, &delta.removed)
     }
 }
 
@@ -894,6 +894,24 @@ mod tests {
             &[(opening, 4.0), (later, 5.0)],
         );
         assert_eq!(named, Some(("2.0".into(), "5.0".into())));
+    }
+
+    /// TST-4. Two numbers that are too far apart are named, as hgraph does, also where a
+    /// key went that the cell does not take away. That key alone names none.
+    #[test]
+    fn the_numbers_are_named_before_a_removed_key() {
+        let seen = DictRecord {
+            change: change(&[(1, 3.0)], &[2]),
+            held: None,
+        };
+        let apart = |expected: f64| {
+            let mut half = Tolerance::new(0.5, 0.0);
+            let cell = DictEdit::Delta(change(&[(1, expected)], &[]));
+            assert!(!seen.meets(&cell, &mut half));
+            half.take_apart()
+        };
+        assert_eq!(apart(5.0), Some(("3.0".into(), "5.0".into())));
+        assert_eq!(apart(3.5), None);
     }
 
     /// TST-5. A whole cell is held to what the result holds, and a delta to its change.
