@@ -15,6 +15,9 @@ const fn dictionaries<T, const A: T, const B: T>() -> bool
 
 enum Tone { dark, light }
 
+# It has no `compare_`, so a tuple that holds one has none either (OPS-14).
+enum Marker { ready }
+
 test scoped {
     impl const fn compare_(lhs: i64, rhs: i64) -> CmpResult => .greater
     impl const fn compare_(lhs: str, rhs: str) -> CmpResult => .equivalent
@@ -39,6 +42,16 @@ test scoped {
     assert flag<("a" == "b")>()
     assert !("a" != "b")
     assert !flag<("a" != "b")>()
+
+    # OPS-2: each position of a tuple is equal as its own type's `==` has it.
+    assert ("a", Marker.ready) == ("b", Marker.ready)
+    assert flag<(("a", Marker.ready) == ("b", Marker.ready))>()
+    assert (1, Marker.ready) == (1, Marker.ready)
+    assert flag<((1, Marker.ready) == (1, Marker.ready))>()
+    assert ("a", "c") == ("b", "d")
+    assert flag<(("a", "c") == ("b", "d"))>()
+    assert flag<(("a", null) == ("b", null))>()
+    assert flag<([("a", null)] == [("b", null)])>()
 
     assert Tone.dark < Tone.dark
     assert flag<(Tone.dark < Tone.dark)>()

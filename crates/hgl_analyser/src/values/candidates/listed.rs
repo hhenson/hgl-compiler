@@ -374,7 +374,8 @@ pub(in crate::values) fn taken_by_name<'s>(
 /// GEN-8d: [`taken_by_name`] at a call that gives the operator the arguments
 /// in `found`. A membership then ties only what the alternative that admits
 /// the type names: with `T in {i64, list<U>}`, a `T` that is `i64` says nothing
-/// of `U`, and a `list<bool>` says that `U` is `bool`.
+/// of `U`, and a `list<bool>` says that `U` is `bool`. While more than one
+/// alternative may admit it, only a name that each of them has is tied.
 pub(in crate::values) fn taken_by_name_with<'s>(
     program: &Program,
     declared: &Declaration,

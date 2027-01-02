@@ -360,6 +360,12 @@ pub mod codes {
     /// store, or that follows the run statement or precedes a
     /// declaration; and either of those in a module (UNIT-14).
     pub const APPLICATION_STATEMENT: &str = "application.statement";
+    /// A candidate of an operator, a dispatch or a mesh is declared in an
+    /// application's file (UNIT-14, UNIT-16).
+    pub const APPLICATION_IMPLEMENTATION: &str = "application.implementation";
+    /// An application's file declares an operator, a dispatch or a mesh
+    /// (UNIT-17).
+    pub const APPLICATION_OPERATOR: &str = "application.operator";
     /// An application's path is a module's or another application's
     /// (UNIT-14).
     pub const APPLICATION_DUPLICATE_PATH: &str = "application.duplicate_path";

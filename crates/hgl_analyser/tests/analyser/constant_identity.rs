@@ -1957,3 +1957,81 @@ fn a_tie_takes_the_name_that_an_alternative_leaves_open() {
         assert_eq!(found(&checked), expected, "{second}\n{}", checked.report);
     }
 }
+
+/// GEN-6h, GEN-8d (#5940): with `T in {i64, U}`, an `i64` leaves `U` to the
+/// caller, whatever the caller writes. The trial calls for a tie write it too,
+/// and a generic body that passes its own type on selects in each instance.
+#[test]
+fn an_alternative_that_is_the_name_itself_leaves_it_to_the_caller() {
+    let declared = |second: &str| {
+        format!(
+            "operator pick<U, T>(x: T) -> i64 requires T in {{i64, U}}\n\
+             impl const fn pick<U>(x: i64) -> i64 requires U == str => x\n\
+             impl const fn pick<U>(x: i64) -> i64 requires U == {second} => x + 1\n"
+        )
+    };
+    expect(&declared("bool"), &[]);
+    expect(
+        &declared("str"),
+        &["3 operator.candidates_tie", "4 operator.candidates_tie"],
+    );
+    for (given, line) in [("str", 3), ("bool", 4)] {
+        let checked = module(&format!(
+            "{}const fn via<W>() -> i64 requires W in {{str, bool}} => pick<W>(1)\n\
+             const fn go() -> i64 => via<{given}>()\n",
+            declared("bool")
+        ));
+        assert!(checked.summary().is_empty(), "{given}\n{}", checked.report);
+        let mut chosen = Vec::new();
+        visit_selected_in_instances(&checked, "via", |candidate, _, _| {
+            chosen.push(line_of(&checked, candidate));
+        });
+        assert_eq!(chosen, [line], "{given}");
+    }
+    expect(
+        &format!("{}const fn go() -> i64 => pick<f64>(1)\n", declared("bool")),
+        &["5 operator.no_candidate"],
+    );
+}
+
+/// GEN-6, GEN-6h, GEN-8d (#5940): an input that a trial call leaves out has the
+/// type of the candidate's default, which says whether the name is left open.
+#[test]
+fn a_tie_reads_the_type_of_a_default_that_the_call_leaves_out() {
+    let tie: &[&str] = &["3 operator.candidates_tie", "4 operator.candidates_tie"];
+    for (first, second, expected) in [
+        (
+            "pick<U>(x: i64 = 1) -> i64 requires U == str",
+            "pick<U>(x: i64 = 1) -> i64 requires U == bool",
+            &[][..],
+        ),
+        (
+            "pick<U>(x: i64 = 1) -> i64 requires U == str",
+            "pick<U>(x: i64 = 1) -> i64 requires U == str",
+            tie,
+        ),
+        // `U` is open for the first and `bool` for the second: `pick<bool>()`.
+        (
+            "pick(x: i64 = 1) -> i64",
+            "pick(x: list<bool> = [true]) -> i64",
+            tie,
+        ),
+        // The first takes no `bool`, which the second needs.
+        (
+            "pick<U>(x: i64 = 1) -> i64 requires U == str",
+            "pick(x: list<bool> = [true]) -> i64",
+            &[],
+        ),
+    ] {
+        let checked = module(&format!(
+            "{MEMBER}impl const fn {first} => 1\nimpl const fn {second} => 2\n"
+        ));
+        assert!(!checked.rejected, "{first}, {second}\n{}", checked.report);
+        assert_eq!(
+            found(&checked),
+            expected,
+            "{first}, {second}\n{}",
+            checked.report
+        );
+    }
+}

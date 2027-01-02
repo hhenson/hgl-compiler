@@ -41,11 +41,5 @@ impl Default for Limits {
 /// calls (MESH-10), and admits each run (SVC-11), for a tool that checks a
 /// program and writes none.
 pub fn check(program: &Program, limits: &Limits, diagnostics: &mut Diagnostics) {
-    if program.application_views.is_empty() {
-        crate::graph_plans(program, limits, diagnostics);
-    } else {
-        for view in &program.application_views {
-            crate::in_view(diagnostics, |local| check(view, limits, local));
-        }
-    }
+    crate::graph_plans(program, limits, diagnostics);
 }

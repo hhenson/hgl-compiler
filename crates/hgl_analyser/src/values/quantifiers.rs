@@ -1661,9 +1661,9 @@ fn first_possible_alternative(
 }
 
 /// GEN-3, GEN-8d: the alternatives of the membership `relation` that admit
-/// its subject, with the arguments in `found` of the operator's or function's
-/// `generics` in place. `None` where that is not told: the subject is open, or
-/// more than one alternative is left and one of them only may be its type.
+/// its subject, or still may, with the arguments in `found` of the operator's
+/// or function's `generics` in place. `None` where the subject is open. With
+/// `T in {i64, U}` and a `T` that is `i64`, both are left while `U` is open.
 pub(super) fn admitting_alternatives(
     program: &Program,
     relation: &SourceUse,
@@ -1683,22 +1683,19 @@ pub(super) fn admitting_alternatives(
         return None;
     }
     let mut admitting = Vec::new();
-    let mut all_told = true;
     for part in set.parts() {
         let ty = read(&part)?;
-        let same = same_type(&subject, &ty);
         // TYPE-9, TYPE-16: a type that is still open can take another form.
         let apart = if names_parameter(&subject) || names_parameter(&ty) {
             !types_may_meet(&subject, &ty, &|at| program.is_type_pack(at))
         } else {
-            same == Some(false)
+            same_type(&subject, &ty) == Some(false)
         };
         if !apart {
-            all_told &= same == Some(true);
             admitting.push(part);
         }
     }
-    (all_told || admitting.len() == 1).then_some(admitting)
+    Some(admitting)
 }
 
 /// GEN-10b.2: a set of types can offer a binding only for a

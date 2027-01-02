@@ -1,9 +1,8 @@
 //! Buffer pools built and run on hgraph (TIME-13, core's CAP-9, #2825): the pool a `bind` gives a native adaptor,
 //! which is each run's own, beside the library's tests of a pool. In the integration tier.
 
-use std::process::Command;
-
-use super::{scratch, sdk_named, text, write};
+use super::common::hgl_at;
+use super::{scratch, sdk_named, write};
 
 const SOURCE: &str = hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.pools/pools.hgl");
 const PROVIDER: &str =
@@ -19,16 +18,7 @@ fn buffer_pools_run_on_the_sdk() {
     let root = scratch("pools");
     write(&root, "hgl.toml", "source = ['src']\n");
     write(&root, "src/pools.hgl", SOURCE);
-    let hgl = |arguments: &[&str]| {
-        let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
-            .current_dir(&root)
-            .env(super::common::PROGRESS, "off")
-            .args(arguments)
-            .output()
-            .unwrap();
-        let said = text(&output.stdout) + &text(&output.stderr);
-        (output.status.code(), said)
-    };
+    let hgl = |arguments: &[&str]| hgl_at(&root, arguments);
     let (status, said) = hgl(&["prepare"]);
     assert_eq!(status, Some(0), "{said}");
     write(&root, "native/hgraph/demo/pools.cpp", PROVIDER);
