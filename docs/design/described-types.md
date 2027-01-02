@@ -80,7 +80,7 @@ Format 7 of the header, for the two declarations above:
 - **Order:** the description of each generic type parameter, the slot where there is one, then the parameters as declared. Settings in braces are ordinary parameters here. The caller fills in the ones left out (UNIT-8).
 - **A parameter** whose type names a generic is a `view`: `value: list<R>` is a view of a list. Any other has the C++ type it has today.
 - **A result** whose type names a generic is made in `made`, and the function returns `void`. A `result<R, error>` returns `::hglrt::result<void>`. A `result<T, error>` that names no generic is `::hglrt::result<T>`.
-- **Still refused:** a `const` generic parameter, a pack, a `result` with another error type, and what format 6 refuses.
+- **Still refused:** a `const` generic parameter, a pack, a `result` with another error type, and what format 6 refuses, but for what this format adds: generic type parameters, settings in braces, a `result<T, error>`, and a type that names a generic. A `var` or a `ref` parameter and a `ref` result stay refused.
 
 The Rust form is the same, as functions of the trait that slice 0 generates: `&'static Description`, `&View<'_>` and `&mut Slot<'_>`.
 
