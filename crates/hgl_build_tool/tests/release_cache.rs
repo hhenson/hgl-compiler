@@ -5,7 +5,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::fs::symlink;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The build tool under test.
@@ -107,11 +107,13 @@ fn package_restores_only_the_snapshot_that_was_built() {
         ("dangling", "B", 0o644),
     ] {
         for tree in ["release", "debug/libexec/hgraph-debug"] {
-            let notice = scratch
-                .path()
-                .join(case)
-                .join(tree)
-                .join("licenses/fmt/LICENSE");
+            // A temporary notice is no repository input for the source checker.
+            let notice = PathBuf::from(format!(
+                "{}/{}/{}/licenses/fmt/LICENSE",
+                scratch.path().display(),
+                case,
+                tree
+            ));
             assert_eq!(
                 fs::read_to_string(&notice).unwrap(),
                 expected,

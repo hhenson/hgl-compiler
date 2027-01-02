@@ -1395,7 +1395,7 @@ mod tests {
             .canonicalize()?;
         for (krate, program) in UNIT_PROGRAMS {
             let krate = match *krate {
-                "hgl_lower" => root.join("crates/hgl_lower"),
+                "crates/hgl_lower" => root.join("crates/hgl_lower"),
                 _ => unreachable!("a unit-test crate"),
             };
             let places: BTreeSet<_> = modules(&root, &krate.join("src/lib.rs"))?
