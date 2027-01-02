@@ -8,7 +8,7 @@ use crate::body::terms::{
     Role as InputRole, Term,
 };
 use crate::body::walk;
-use crate::body::{OwnerBody, OwnerId, Slot, TokenSite, Use, WrittenForm};
+use crate::body::{OwnerBody, OwnerId, OwnerRole, Slot, TokenSite, Use, WrittenForm};
 use crate::constant::{Fault, NoDefault, Refused, Scope, Typed};
 use crate::declared::{substitute_with_packs, substitute_within, unforwarded, weight};
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind, Program};
@@ -2242,6 +2242,35 @@ impl Reader<'_> {
                 .is_some()
     }
 
+    /// FN-7, GEN-8c: whether `node`, which has no value here, is an argument of
+    /// a call that the typing pass may give one, with the declarations read: a
+    /// direct call, or a comparison of two struct constants, decides it. That
+    /// pass types bodies, conditions, a constant's value and the defaults of
+    /// parameters and fields, and no written type.
+    fn waits_for_typing(&self, node: Use, expected: Option<&Type>) -> bool {
+        let body = self.body();
+        let typed = match body.parents.root(node.term) {
+            Some(
+                Slot::Body
+                | Slot::Expect(_)
+                | Slot::Value
+                | Slot::ParamDefault(_)
+                | Slot::ConfigDefault(_),
+            ) => true,
+            // TYPE-18: an enum's numbers and an operator's properties are read
+            // with the declarations.
+            Some(Slot::MemberValue(_)) => body.declaration.role == OwnerRole::Struct,
+            _ => false,
+        };
+        typed
+            && self.argument_of_a_call(node)
+            && !self.rejected_comparison_run(node)
+            && !self.may_read_field_name_at_call(node)
+            && self.constant_scope(|scope| {
+                crate::constant::waits_for_declarations((self.owner, node), expected, scope)
+            })
+    }
+
     /// GEN-14, condition 3: a comparison run is rejected when its first
     /// comparison is a malformed application.
     fn rejected_comparison_run(&self, mut node: Use) -> bool {
@@ -2444,6 +2473,16 @@ impl Reader<'_> {
             // judged until declaration signatures, struct fields and body
             // locals are available. Defer it without losing operand errors.
             Ok(value) if crate::constant::has_deferred_type_query(&value) => {
+                self.program.keep_query_source(self.owner, node);
+                ConstantValue::DeferredTypeQuery(self.location(node))
+            }
+            // FN-7, GEN-8c: the typing pass follows what this one cannot.
+            ref value @ (Ok(_) | Err(Fault::NotConstant))
+                if place.is_some()
+                    && !failed
+                    && !value.as_ref().is_ok_and(crate::constant::worked_out)
+                    && self.waits_for_typing(node, expected) =>
+            {
                 self.program.keep_query_source(self.owner, node);
                 ConstantValue::DeferredTypeQuery(self.location(node))
             }

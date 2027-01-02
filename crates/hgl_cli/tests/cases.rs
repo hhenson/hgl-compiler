@@ -106,6 +106,28 @@ fn a_rejection_only_run_that_passes_exits_zero() {
     }
 }
 
+/// TST-15: a result at the place of a case, under another module or name, is not
+/// the result of that case (#5984).
+#[test]
+fn a_result_under_another_name_is_not_accepted() {
+    use cases::{Suite, check_results};
+
+    let root = scratch("misnamed_result");
+    write(&root, "cases.hgl", PASSING);
+    check_rejections(&root);
+    let report = std::fs::read(root.join("results.json")).unwrap();
+    for field in ["module", "name"] {
+        let mut rows: serde_json::Value = serde_json::from_slice(&report).unwrap();
+        rows[0][field] = "another".into();
+        let changed = root.join(format!("{field}.json"));
+        std::fs::write(&changed, rows.to_string()).unwrap();
+        let check = || check_results(&root, &changed, Suite::Rejections, &[]).len();
+        let refused = std::panic::catch_unwind(check).unwrap_err();
+        let said = refused.downcast_ref::<String>().unwrap();
+        assert!(said.contains("misnamed case"), "{field}: {said}");
+    }
+}
+
 /// TST-15: "Success requires every selected executable and required
 /// rejection case to pass." A test is run on a target, so a run that
 /// selects one and names no target does not succeed: status 2, the

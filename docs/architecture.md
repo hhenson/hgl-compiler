@@ -302,7 +302,7 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `petgraph` | `hgl_program`, `hgl_analyser`, `hgl_lower`, `hgl_rust` | the graph of imports, the order that a module's error codes are worked out in and the groups of modules in a cycle; the structs above a struct; cycles in candidate ranking (GEN-41) and among the adaptors of a run (SVC-39); the functions that call each other, which are written in one crate |
 | `stacker` | `hgl_program`, `hgl_analyser` | more stack where testing a requirement, which tests its candidates' requirements in turn, runs low, and where the body builder nests deeply |
 | `rowan` | `hgl_parser`, `hgl_program` (the body builder only) | the lossless syntax tree: nodes, tokens, byte ranges, traversal; the builder walks it once to make the core (#1254) |
-| `pulldown-cmark` | `hgl_parser`, `hgl_doc`, `hgl_cli` | CommonMark fenced block ranges and HTML rendering of documentation comments; the links and bold text that `hgl explain` prints without their marks; the fences, headings, links and tables of a checked document ([examples](examples.md)) |
+| `pulldown-cmark` | `hgl_parser`, `hgl_doc`, `hgl_cli`, `hgl_build_tool` | CommonMark fenced block ranges and HTML rendering of documentation comments; the links and bold text that `hgl explain` prints without their marks; the code blocks that rustdoc tests (#5379); the fences, headings, links and tables of a checked document ([examples](examples.md)) |
 | `unicase` | `hgl_doc` | compares the labels of link references with their case folded, as `pulldown-cmark` does with it |
 | `shlex` | `hgl_hgraph_driver`, tests of `hgl_cli` and `hgl_build_tool` | split CMake link flags, checked document commands, and commands read by the native exclusion check into shell arguments |
 | KaTeX and Mermaid | `hgl_doc` | Vendored browser renderers for offline formulas and diagrams |
@@ -325,9 +325,22 @@ The test pack uses Cargo's test artifacts, Git's tracked sources and `tar`
 with gzip compression. By default it includes the workspace and doctests.
 For a pull request, `pack-tests --pull-request` can select list
 checks and changed harnesses from Cargo metadata and Rust module paths.
-Missing bases and uncertain selections keep the full pack. The manifest
-records the kind. Only pull-request checks accept a small pack. The builder
-does not see author-requested names, so a missing program fails its check.
+A changed file of `runtime/` selects the programs that embed, carry or open it,
+by the list in `list_checks/runtime_readers.rs`, which a list check compares
+with the sources file by file; for the files that `hgl_hgraph` and `hgl_rust` carry,
+with the lists that their build scripts wrote. A runtime package's manifest or build
+script also selects the test programs of the package and of each that depends on it.
+Missing bases and uncertain selections keep the programs of the whole workspace, and
+where the changed paths are not known its doctests too. The last line of the step
+then starts with `Full test pack:` and names the file or other cause. Otherwise
+doctests are packed only for a package that has some, in its sources or in a file that
+its documentation includes, and of which one of these, the manifest or the build script
+changed (#5379). The pack also has
+Cargo's metadata, for the tester has no Cargo: without it the step fails and makes no
+pack. It lists the removed paths apart from the others, so that a source taken out of
+an example still runs the case of its document. The manifest records the kind. Only
+pull-request checks accept a small pack. The builder does not see author-requested
+names, so a missing program fails its check.
 `test-changed` runs the edited tests, then the others of the changed files.
 A test that only lost lines is edited too. So is one that a macro makes, where
 the change is in the macro's row with its name (#5943).
@@ -352,9 +365,10 @@ and kept runtime, set `OCCASION` in `crates/hgl_build_tool/src/pr_steps.rs`
 and the `on` of `runtime-changed-test` back to `pull-request`, and do the same
 in `list_checks.rs`. Run `cargo run -p hgl_build_tool -- generate-pr-steps`
 to add the pull-request steps to both recipes. Repeat after editing their
-source steps. This copies the limits, filters and commands from the full
-steps and changes the trigger, archive, flags and step references. It also
-makes `macos-runtime-changed-test` of `runtime-changed-test`.
+source steps or the engine's tests in `inert`. This copies the limits, filters
+and commands from the full steps and changes the trigger, archive, flags and
+step references. It also makes `macos-runtime-changed-test` of
+`runtime-changed-test`.
 On Linux its SDK steps link with the Rust toolchain's
 lld, which the pack carries. The offline tap test uses `zip` to make a bottle fixture.
 
