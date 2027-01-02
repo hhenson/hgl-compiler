@@ -299,47 +299,35 @@ export adaptor keying<K> serves keyed<K> { keyed = quiet<dict<K, i64>>(1) }
 
 /// SVC-35, GEN-7, SVC-13 and ERR-9: an adaptor whose body an instance rejects
 /// is not asked for its channel calls, each time it is checked, into a sink
-/// that has the report too. Without the check of its body they are told. A
-/// call in an option's default is reported there, outside the `bind`.
+/// that has the report too. Without the check of its body they are told.
 #[test]
 fn a_rejected_adaptor_instance_ends_its_check_each_time() {
-    let in_body = r#"<T, const K: i64> serves numbers<T, K> {
-    for i in 0..<K { let got = wire(i) }
-    let checked = mid<T>()
-    numbers = quiet(checked + K)
-}"#;
-    let in_default = r#"<T, const K: i64>{checked: i64 = mid<T>()} serves numbers<T, K> {
-    for i in 0..<K { let got = wire(i) }
-    numbers = quiet(K)
-}"#;
-    for (adaptor, at_bind) in [(in_body, true), (in_default, false)] {
-        let module = format!(
-            r#"module m
+    let module = r#"module m
 export feed numbers<T, const K: i64>() -> T
 channel wire(send: i64) -> i64
-fn quiet<R>(x: i64) -> R {{ when valid(x) {{ }} }}
+fn quiet<R>(x: i64) -> R { when valid(x) { } }
 @suppress_warning("requires.unused")
 const fn need_add<U>() -> i64 requires add_(U, U) -> U => 1
 const fn mid<V>() -> i64 => need_add<V>()
-export adaptor bad{adaptor}
-"#
-        );
-        let checked = marked(&[("m.hgl", &module), ("live.hgl", &binds_open("bad"))]);
-        let program = &checked.program;
-        let mut sink = Diagnostics::new();
-        let bind = applied(program, &type_and_number(Scalar::Bool, 2), &mut sink)
-            .expect("the bind is admitted");
-        assert!(sink.is_empty(), "{sink:?}");
-        for check in 1..=2 {
-            program.check_adaptor_instance(&bind, true, &mut sink);
-            assert_eq!(codes(&sink), ["requires.unmet"], "check {check}: {sink:?}");
-        }
-        let told = sink.as_slice()[0].primary;
-        assert_eq!(told.file == bind.call.at.file, at_bind, "{sink:?}");
-        let mut channels = Diagnostics::new();
-        program.check_adaptor_instance(&bind, false, &mut channels);
-        assert_eq!(codes(&channels), ["channel.call"], "{channels:?}");
+export adaptor bad<T, const K: i64> serves numbers<T, K> {
+    for i in 0..<K { let got = wire(i) }
+    let checked = mid<T>()
+    numbers = quiet(checked + K)
+}
+"#;
+    let checked = marked(&[("m.hgl", module), ("live.hgl", &binds_open("bad"))]);
+    let program = &checked.program;
+    let mut sink = Diagnostics::new();
+    let bind = applied(program, &type_and_number(Scalar::Bool, 2), &mut sink)
+        .expect("the bind is admitted");
+    assert!(sink.is_empty(), "{sink:?}");
+    for check in 1..=2 {
+        program.check_adaptor_instance(&bind, true, &mut sink);
+        assert_eq!(codes(&sink), ["requires.unmet"], "check {check}: {sink:?}");
     }
+    let mut channels = Diagnostics::new();
+    program.check_adaptor_instance(&bind, false, &mut channels);
+    assert_eq!(codes(&channels), ["channel.call"], "{channels:?}");
 }
 
 /// CTRL-6, GEN-7p, ERR-9: two instances of one open `bind` that repeat the

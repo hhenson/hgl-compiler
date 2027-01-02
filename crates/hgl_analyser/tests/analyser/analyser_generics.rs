@@ -1,8 +1,6 @@
 //! Integration tests for generics in the analyser.
 
-use hgl_analyser::{Detail, GenericKind, Program, Type, analyse};
-use hgl_diagnostics::Diagnostics;
-use hgl_source::SourceMap;
+use hgl_analyser::{Detail, GenericKind, Type};
 
 use common::module;
 
@@ -577,23 +575,6 @@ fn a_constant_that_is_not_reported_leaves_the_conflict_at_the_type() {
     );
 }
 
-/// Analyses `text` twice into one sink, which then has one report, of the code
-/// `expected`, each time (ERR-9). `check` is given each program.
-#[track_caller]
-fn read_twice(text: &str, expected: &str, check: impl Fn(&Program)) {
-    let mut diagnostics = Diagnostics::new();
-    let parsed = common::with_core(&mut SourceMap::new(), text, &mut diagnostics);
-    assert!(diagnostics.is_empty(), "{diagnostics:?}");
-    for read in 1..=2 {
-        let program = analyse(&parsed, &mut diagnostics);
-        let codes: Vec<&str> = (diagnostics.as_slice().iter())
-            .map(|report| report.code.as_str())
-            .collect();
-        assert_eq!(codes, [expected], "read {read} of {text}");
-        check(&program);
-    }
-}
-
 /// GEN-2, ERR-9: an application with too few or too many arguments supplies
 /// no type each time it is read, into a sink that has the report too, and is
 /// told once.
@@ -603,13 +584,12 @@ fn a_rejected_application_supplies_no_type_each_time_it_is_read() {
         let text = format!(
             "module m\nstruct Box<T> {{ item: T }}\nconst fn f(x: {written}) -> i64 => 0\n"
         );
-        read_twice(&text, "generic.argument_count", |program| {
-            let module = program.module("m").expect("the module exists");
+        common::read_twice(&text, "generic.argument_count", |module, read| {
             let Detail::Callable(signature) = &module.details[1] else {
                 panic!("f is {:?}", module.details[1]);
             };
             let ty = &signature.parameters[0].ty;
-            assert_eq!(*ty, Type::Unknown, "{written}");
+            assert_eq!(*ty, Type::Unknown, "{written}, read {read}");
         });
     }
 }
@@ -634,6 +614,6 @@ fn a_list_with_a_rejected_argument_is_left_unjudged_each_time_it_is_read() {
              struct Two<const a: i64, ...Ts, const b: i64> {{ x: i64 }}\n\
              const fn f<...Us{{0:2}}>(t: {written}) -> i64 => 1\n"
         );
-        read_twice(&text, expected, |_| {});
+        common::read_twice(&text, expected, |_, _| {});
     }
 }

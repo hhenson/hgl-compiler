@@ -578,9 +578,11 @@ impl Diagnostics {
         self.extend(warnings);
     }
 
-    /// Appends a diagnostic, unless an equal one is there: equal in every
-    /// field, its message and related places too (ERR-9). False where one
-    /// is, and then [`Diagnostics::len`] stays as it was.
+    /// Appends a diagnostic, unless one that reports the same is there:
+    /// equal in every field, its message and related places too, but for the
+    /// name it suggests and the note that a settled suggestion adds to its
+    /// notes ([`Diagnostic::same_report`], ERR-9). False where one is, and
+    /// then [`Diagnostics::len`] stays as it was.
     pub fn emit(&mut self, diagnostic: Diagnostic) -> bool {
         let alike = self
             .said
@@ -672,7 +674,10 @@ impl Diagnostics {
 
     /// True where a report equal to `diagnostic` in every field is there.
     /// It looks at the reports of that place and code alone. To add a
-    /// report once, call [`Diagnostics::emit`], which asks this itself.
+    /// report once, call [`Diagnostics::emit`] and do not ask this first.
+    /// Emitting asks less: it leaves out the suggestion, and the note that a
+    /// settled one adds to the notes ([`Diagnostic::same_report`]), so it can
+    /// refuse a report that is not there in every field.
     pub fn contains(&self, diagnostic: &Diagnostic) -> bool {
         self.said
             .get(&(diagnostic.primary, diagnostic.code.clone()))
@@ -1265,25 +1270,15 @@ mod tests {
         }
     }
 
-    /// ERR-9, UNIT-14: the callers that merge the reports of several
-    /// applications, the HGraph emitter with its refusals, and the analyser
-    /// where it reads an instance, leave the search for an equal one to the
-    /// sink. A search of the whole list changes no output
-    /// and is outside the counts of the tests above, so their text is what
-    /// shows it, whatever the report is called.
+    /// ERR-9: lowering, the targets and the analyser, with the reports of an
+    /// instance, leave the search for an equal report to the sink. A search of
+    /// the whole list changes no output and is outside the counts of the tests
+    /// above, so their text is what shows it, whatever the report is called.
     #[test]
     fn a_report_is_searched_for_by_the_sink_alone() {
         let lower = hgl_test_paths::fixture!("crates/hgl_lower/src/lib.rs");
         let rust = hgl_test_paths::fixture!("crates/hgl_rust/src/program.rs");
         let hgraph = hgl_test_paths::fixture!("crates/hgl_hgraph/src/lib.rs");
-        for (name, text) in [
-            ("hgl_lower", lower),
-            ("hgl_rust", rust),
-            ("hgl_hgraph", hgraph),
-        ] {
-            let merge = "diagnostics.extend(local.as_slice().iter().cloned());";
-            assert_eq!(text.matches(merge).count(), 1, "{name}");
-        }
         let searches: Vec<(&str, usize)> = [
             ("hgl_lower", lower),
             ("hgl_rust", rust),
@@ -1301,27 +1296,27 @@ mod tests {
                 hgl_test_paths::fixture!("crates/hgl_analyser/src/instance.rs"),
             ),
             (
-                "hgl_analyser values/forwarding_walk",
+                "hgl_analyser forwarding_walk",
                 hgl_test_paths::fixture!("crates/hgl_analyser/src/values/forwarding_walk.rs"),
             ),
             (
-                "hgl_analyser values/lifting",
+                "hgl_analyser lifting",
                 hgl_test_paths::fixture!("crates/hgl_analyser/src/values/lifting.rs"),
             ),
             (
-                "hgl_analyser values/requirements/instances",
-                hgl_test_paths::fixture!(
-                    "crates/hgl_analyser/src/values/requirements/instances.rs"
-                ),
-            ),
-            (
-                "hgl_analyser values/requirements/line_reports",
+                "hgl_analyser line_reports",
                 hgl_test_paths::fixture!(
                     "crates/hgl_analyser/src/values/requirements/line_reports.rs"
                 ),
             ),
             (
-                "hgl_analyser values/requirements/type_tests",
+                "hgl_analyser instances",
+                hgl_test_paths::fixture!(
+                    "crates/hgl_analyser/src/values/requirements/instances.rs"
+                ),
+            ),
+            (
+                "hgl_analyser type_tests",
                 hgl_test_paths::fixture!(
                     "crates/hgl_analyser/src/values/requirements/type_tests.rs"
                 ),

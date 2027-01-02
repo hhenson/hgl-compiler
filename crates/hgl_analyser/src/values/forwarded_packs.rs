@@ -530,7 +530,8 @@ impl<'a> Typer<'a> {
         let reads_payload = self.modes.hook().is_some() || self.node_condition();
         let payload = |ty: &Type| {
             if input && reads_payload {
-                super::held::held_type(self.env.program, ty.omission_removed())
+                let program = self.env.program;
+                super::held::held_type(program, super::held::omission_removed(program, ty))
             } else {
                 ty.clone()
             }
