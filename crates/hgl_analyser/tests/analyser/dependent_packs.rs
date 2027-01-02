@@ -416,6 +416,144 @@ fn a_block_of_no_constant_is_not_told_to_be_a_set() {
     );
 }
 
+/// GEN-8, EXPR-9: a block after the function's name has the reason that one in
+/// the call's braces has, and only where a comma makes it a constant (#5904).
+#[test]
+fn a_block_in_angle_brackets_is_told_how_to_be_a_set() {
+    for (given, told) in [
+        (r#"{"a"}"#, true),
+        ("{NAME}", true),
+        ("{made()}", true),
+        ("{1}", false),
+        ("{name}", false),
+    ] {
+        let checked = module(&format!(
+            "const NAME: str = \"a\"\n\
+             const fn made() -> str => \"a\"\n\
+             const fn sized<const names: set<str>>() -> i64 => len(names)\n\
+             const fn through(name: str) -> i64 => sized<{given}>()\n"
+        ));
+        let report = &checked.report;
+        assert!(checked.rejected, "{given}");
+        assert_eq!(report.contains("`{a,}`"), told, "{given}: {report}");
+    }
+    let accepted = module(
+        "const fn sized<const names: set<str>>() -> i64 => len(names)\n\
+         const fn through() -> i64 => sized<{\"a\",}>()\n",
+    );
+    assert!(accepted.judged().is_empty(), "{}", accepted.report);
+}
+
+/// GEN-8c, EXPR-9: a comparison that has no value here makes no constant of a
+/// set either, so the report of the block does not offer one (#5904).
+#[test]
+fn a_block_of_an_unsettled_comparison_is_not_told_to_be_a_set() {
+    for call in [
+        "sized{S: {LEFT == MAYBE}}()",
+        "sized<{LEFT == MAYBE}>()",
+        "sized{S: {LEFT == MAYBE,}}()",
+    ] {
+        let checked = module(&format!(
+            r#"
+const fn given<T>(value: T) -> T => value
+const NUMBER: i64 = given<i64>(1)
+const LEFT: any = NUMBER
+const MAYBE: any? = NUMBER
+const fn sized<const S: set<bool>>() -> i64 => len(S)
+test boxes {{
+    impl const fn eq_(lhs: any?, rhs: any?) -> bool => true
+    assert {call} == 1
+}}
+"#
+        ));
+        let report = &checked.report;
+        assert!(
+            (checked.judging()).any(|found| found.code == "type/generic.argument_constant"),
+            "{call}: {report}"
+        );
+        assert!(!report.contains("`{a,}`"), "{call}: {report}");
+        assert!(
+            !report.contains("for a set of one member"),
+            "{call}: {report}"
+        );
+    }
+}
+
+/// GEN-5, GEN-8c, EXPR-9: a comparison of constants that its candidate settles is
+/// a constant member, so both spellings of the block have the hint, and the set
+/// with the comma is accepted (#5904). An arm that a test of a type selects
+/// (CTRL-16) leaves the reports outside it as they are.
+#[test]
+fn a_block_of_a_settled_comparison_is_told_how_to_be_a_set() {
+    let called = |call: &str| {
+        module(&format!(
+            "struct Lot {{ size: i64 }}\n\
+             const FIRST: Lot = Lot(size: 1)\n\
+             const SECOND: Lot = Lot(size: 2)\n\
+             const fn chosen<T>(x: T) -> i64 {{\n    if T is i64 {{ return 0 }}\n    return 1\n}}\n\
+             const fn sized<const S: set<bool>>() -> i64 => len(S)\n\
+             const fn through() -> i64 => {call}\n"
+        ))
+    };
+    for member in ["FIRST == SECOND", "Lot(size: 1) == Lot(size: 1)"] {
+        for call in [
+            format!("sized<{{{member}}}>()"),
+            format!("sized{{S: {{{member}}}}}()"),
+        ] {
+            let checked = called(&call);
+            let refused = (checked.judging())
+                .find(|finding| finding.code == "type/generic.argument_constant")
+                .unwrap_or_else(|| panic!("{call}: {}", checked.report));
+            assert!(refused.message.contains("`{a,}`"), "{}", checked.report);
+        }
+        let accepted = called(&format!("sized<{{{member},}}>()"));
+        assert!(accepted.judged().is_empty(), "{}", accepted.report);
+    }
+}
+
+/// CTRL-16, EXPR-9: a refused block inside an arm that a test of a type selects
+/// keeps its comma hint once that arm is read, both in an ordinary body and in
+/// a generic instance, and an arm that is not selected reports nothing (#5904).
+#[test]
+fn a_block_inside_a_selected_type_test_arm_is_told_how_to_be_a_set() {
+    let base = "abstract struct Shape { area: i64 }\n\
+                struct Round : Shape { radius: i64 }\n\
+                struct Lot { size: i64 }\n\
+                const FIRST: Lot = Lot(size: 1)\n\
+                const SECOND: Lot = Lot(size: 2)\n\
+                const fn sized<const S: set<bool>>() -> i64 => len(S)\n";
+    let ordinary = module(&format!(
+        "{base}\
+         const fn selected() -> i64 {{\n\
+             if Round is Shape {{ return sized<{{FIRST == SECOND}}>() }} else {{ return 0 }}\n\
+         }}\n\
+         const fn skipped() -> i64 {{\n\
+             if Round is Shape {{ return 0 }} else {{ return sized<{{FIRST == SECOND}}>() }}\n\
+         }}\n"
+    ));
+    let refused: Vec<_> = ordinary.judging().collect();
+    assert_eq!(refused.len(), 1, "{}", ordinary.report);
+    assert_eq!(refused[0].code, "type/generic.argument_constant");
+    assert!(refused[0].message.contains("`{a,}`"), "{}", ordinary.report);
+
+    let generic = format!(
+        "{base}\
+         const fn chosen<T>(x: T) -> i64 {{\n\
+             if T is i64 {{ return sized<{{FIRST == SECOND}}>() }} else {{ return 1 }}\n\
+         }}\n"
+    );
+    let skipped = module(&format!(
+        "{generic}const fn call() -> i64 => chosen(\"a\")\n"
+    ));
+    assert!(skipped.judged().is_empty(), "{}", skipped.report);
+
+    let selected = module(&format!("{generic}const fn call() -> i64 => chosen(1)\n"));
+    let refused: Vec<_> = selected.judging().collect();
+    assert_eq!(refused.len(), 1, "{}", selected.report);
+    assert_eq!(refused[0].code, "type/generic.argument_constant");
+    assert!(refused[0].message.contains("`{a,}`"), "{}", selected.report);
+}
+
 /// EXPR-9: the note is for braces that could have been the set. An arm of an
 /// `if` is no such place, and a value that is no member of the set has none.
 #[test]

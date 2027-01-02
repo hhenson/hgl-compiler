@@ -7,7 +7,7 @@ use std::cell::Ref;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use hgl_diagnostics::{Diagnostic, Location};
+use hgl_diagnostics::Location;
 use hgl_source::{FileId, Span};
 
 use crate::apart::Table;
@@ -433,7 +433,7 @@ pub struct Program {
     /// FMT-3: append in reading order so a trial can discard its own suffix.
     pub(crate) unplanned_module_patterns: std::cell::RefCell<Vec<(PatternKey, PendingPattern)>>,
     /// Source diagnostics for a branch selected only by a pack key (CTRL-16).
-    pub(crate) pack_branch_reports: HashMap<Site, Vec<Diagnostic>>,
+    pub(crate) pack_branch_reports: HashMap<Site, hgl_diagnostics::Diagnostics>,
     /// The instances of generic declarations, each made once by its key
     /// (`Program::make_instance`). A `RefCell` lets a stage that holds
     /// the program by shared reference add one (interior mutability).

@@ -11,4 +11,5 @@ fn copied(ended: bool, x: i64) -> i64 {
     let twice = doubled(last)
     return twice
 }
+# eval-run: compiler, 1 test: lowering writes what follows a branch twice, within the limit that the command gives
 test picks { assert eval copied([true], [1]) == [1] }

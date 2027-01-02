@@ -107,8 +107,8 @@ pub(crate) use comparisons::{
 };
 use comparisons::{has_comparison_operand, selected_in, settle_in_scope, told_in};
 pub(crate) use computed::{
-    computed, computed_default, computed_dictionary, contains_braces, fails_in_part,
-    skipped_in_argument, waits_for_declarations,
+    checked, computed, computed_default, computed_dictionary, constant_member, contains_braces,
+    fails_in_part, skipped_in_argument, waits_for_declarations,
 };
 pub(crate) use equality::{
     closed_requirement, compared_operands, equal, generic_reads, requirement_connective,
