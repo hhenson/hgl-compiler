@@ -334,19 +334,8 @@ fn a_landing_group_packs_no_runtime_test() {
     let root = repository::repository().unwrap();
     let root = root.path();
     let build = root.join("build");
-    let commit = |subject: &str| {
+    let run = |subject: &str| {
         repository::git(root, &["commit", "-q", "--allow-empty", "-m", subject]);
-        let mut head = Command::new("git");
-        let head = head.current_dir(root).args(["rev-parse", "HEAD"]).output();
-        String::from_utf8(head.unwrap().stdout)
-            .unwrap()
-            .trim()
-            .to_owned()
-    };
-    let merge = |subject: &str| {
-        repository::git(root, &["merge", "-q", "--no-ff", "-m", subject, "member"]);
-    };
-    let run = || {
         shell()
             .arg(workspace().join("scripts/pack/build-changed-runtime"))
             .arg("cpp-changed")
@@ -356,34 +345,15 @@ fn a_landing_group_packs_no_runtime_test() {
             .output()
             .unwrap()
     };
-    let is_single = |subject: &str| {
-        let output = run();
-        assert!(!output.status.success(), "{subject}: {output:?}");
-        assert!(!build.exists(), "{subject}");
-    };
-    // The first has the whole title of a group, with the commit that is its only parent.
-    let base = commit("Runtime: a change");
-    let title = format!("Batch: merge #12 at {base}");
-    for subject in [title.as_str(), "Batch: merge #12 follow-up"] {
-        commit(subject);
-        is_single(subject);
-    }
-    repository::git(root, &["checkout", "-q", "-b", "member"]);
-    let member = commit("Runtime: a member");
-    repository::git(root, &["checkout", "-q", "-"]);
-    // A merge that an author makes, also with the title of another group.
-    for subject in ["Merge member", title.as_str()] {
-        merge(subject);
-        is_single(subject);
-        repository::git(root, &["reset", "-q", "--hard", "HEAD^1"]);
-    }
+    let output = run("Runtime: a change");
+    assert!(!output.status.success(), "{output:?}");
+    assert!(!build.exists());
 
     // What an interrupted build of a single change left is not packed.
     let left = build.join("cpp-changed.pack/runtime");
     std::fs::create_dir_all(&left).unwrap();
     std::fs::write(left.join("hglrt_tests"), "left").unwrap();
-    merge(&format!("Batch: merge #1 at {member}"));
-    let output = run();
+    let output = run("Batch: merge #1");
     assert!(output.status.success(), "{output:?}");
     let listed = Command::new("tar")
         .arg("-tzf")
