@@ -22,8 +22,8 @@ use hgl_lower::pieces::{Found, Reach, Used, blocked};
 
 use crate::emit::provider::{Natives, Provider};
 use crate::emit::{
-    APPLICATION, Piece, RESTORE, Written, module_namespace, restore_after, test_identifier,
-    test_namespace,
+    APPLICATION, Piece, RESTORE, Written, description_constant, module_namespace, restore_after,
+    test_identifier, test_namespace,
 };
 use crate::{
     Application, Entries, Executable, File, GENERATED_HEADER, Native, Output, Test, Unit,
@@ -1361,6 +1361,26 @@ fn unit_text(
     }
     for native in natives {
         unit.push_str(&provider_include(native));
+    }
+    // NATIVE-7: each type a call describes, once for the unit. One can name
+    // another that comes after it, or itself, so all are declared first.
+    let descriptions: BTreeMap<_, _> = content
+        .pieces()
+        .flat_map(|piece| &piece.descriptions)
+        .collect();
+    if !descriptions.is_empty() {
+        unit.push_str("\nnamespace\n{\n");
+        for index in descriptions.keys() {
+            unit.push_str(&format!(
+                "extern const ::{}::description {};\n",
+                runtime::NAMESPACE,
+                description_constant(**index)
+            ));
+        }
+        for definition in descriptions.values() {
+            unit.push_str(definition);
+        }
+        unit.push_str("}  // namespace\n");
     }
     if !content.definitions.is_empty() || !headers.is_empty() {
         let namespace = module_namespace(path);
