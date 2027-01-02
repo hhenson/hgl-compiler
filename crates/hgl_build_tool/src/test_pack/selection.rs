@@ -955,16 +955,7 @@ mod tests {
                 "#[path = \"../../parts/part.rs\"]\nmod part;",
             ),
         ] {
-            let dir = match name {
-                "some" => source.join("some"),
-                "none" => source.join("none"),
-                "unread" => source.join("unread"),
-                "off" => source.join("off"),
-                "guided" => source.join("guided"),
-                "given" => source.join("given"),
-                "apart" => source.join("apart"),
-                _ => unreachable!("a documentation test package"),
-            };
+            let dir = source.join(name);
             fs::create_dir_all(dir.join("src"))?;
             fs::write(dir.join("src/lib.rs"), text)?;
             packages.push(Package {
@@ -976,7 +967,8 @@ mod tests {
                     kind: vec!["lib".into()],
                     test: true,
                     doctest,
-                    src_path: dir.join("src/lib.rs"),
+                    // A temporary fixture is no repository input for the source checker.
+                    src_path: PathBuf::from(format!("{}/src/lib.rs", dir.display())),
                 }],
             });
         }
