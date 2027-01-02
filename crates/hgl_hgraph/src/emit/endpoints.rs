@@ -283,52 +283,69 @@ impl Emitter<'_> {
                 };
                 // TIME-9, EXPR-2: a binding captures selectors now, while
                 // a direct read evaluates them in its own expression.
-                if key_before_parent(step.base, index) {
-                    let selected = temporary("selector", self.temporary());
-                    let key = self.expression(scope, index);
-                    let declaration = format!("const auto {selected} = {key};");
-                    if let Some(names) = captures {
-                        scope.before.push(declaration);
-                        names.push(selected.clone());
+                if captures.is_some() {
+                    if key_before_parent(step.base, index) {
+                        let selected = temporary("selector", self.temporary());
+                        let key = self.expression(scope, index);
+                        scope.before.push(format!("const auto {selected} = {key};"));
+                        captures.as_mut().expect("checked").push(selected.clone());
                         let parent = self.endpoint_steps(scope, path, nulls, captures, where_)?;
                         return Some(select(&parent, &selected));
                     }
                     let parent = self.endpoint_steps(scope, path, nulls, captures, where_)?;
-                    let view = select(&parent, &selected);
-                    // EXPR-2, EXPR-3: record this fallible selection before any
-                    // outer selector runs.
-                    scope.read = true;
-                    scope.acted = true;
-                    return Some(format!("[&]() {{ {declaration} return {view}; }}()"));
-                }
-                let parent = self.endpoint_steps(scope, path, nulls, captures, where_)?;
-                let index_code = self.expression(scope, index);
-                if let Some(captures) = captures {
+                    let index_code = self.expression(scope, index);
                     let held = temporary("selector", self.temporary());
                     scope
                         .before
                         .push(format!("const auto {held} = {index_code};"));
-                    captures.push(held.clone());
+                    captures.as_mut().expect("checked").push(held.clone());
                     return Some(select(&parent, &held));
                 }
-                // EXPR-2: the parent is written first here.
-                let view = if self.held_read(scope, step.base, index) {
-                    let held = temporary("parent", self.temporary());
-                    let selected = temporary("selector", self.temporary());
-                    let view = select(&held, &selected);
-                    format!(
-                        "[&]() {{ const auto& {held} = {parent}; const auto {selected} = {index_code}; return {view}; }}()"
-                    )
-                } else {
-                    select(&parent, &index_code)
-                };
-                // EXPR-2, EXPR-3: a list or dictionary selection can fail
-                // (bounds or unstable key) before any outer selector runs.
-                scope.read = true;
-                scope.acted = true;
-                Some(view)
+                self.direct_selector(
+                    scope,
+                    step.base,
+                    index,
+                    |emitter, scope| emitter.endpoint_steps(scope, path, nulls, &mut None, where_),
+                    select,
+                )
             }
         }
+    }
+
+    /// EXPR-2, EXPR-3, IDX-2: evaluate a direct list or dictionary selector
+    /// around its parent in written order and record the fallible barrier
+    /// before any outer selector runs.
+    pub(super) fn direct_selector(
+        &mut self,
+        scope: &mut Scope,
+        base: &Expr,
+        index: &Expr,
+        emit_parent: impl FnOnce(&mut Self, &mut Scope) -> Option<String>,
+        select: impl Fn(&str, &str) -> String,
+    ) -> Option<String> {
+        let written = if key_before_parent(base, index) {
+            let selected = temporary("selector", self.temporary());
+            let key = self.expression(scope, index);
+            let parent = emit_parent(self, scope)?;
+            let view = select(&parent, &selected);
+            format!("[&]() {{ const auto {selected} = {key}; return {view}; }}()")
+        } else {
+            let parent = emit_parent(self, scope)?;
+            let index_code = self.expression(scope, index);
+            if self.held_read(scope, base, index) {
+                let held = temporary("parent", self.temporary());
+                let selected = temporary("selector", self.temporary());
+                let view = select(&held, &selected);
+                format!(
+                    "[&]() {{ const auto& {held} = {parent}; const auto {selected} = {index_code}; return {view}; }}()"
+                )
+            } else {
+                select(&parent, &index_code)
+            }
+        };
+        scope.read = true;
+        scope.acted = true;
+        Some(written)
     }
 }
 
