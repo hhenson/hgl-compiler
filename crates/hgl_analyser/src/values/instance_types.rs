@@ -100,12 +100,13 @@ pub(crate) fn instance_types(
             // ERR-9: an application that gives another number of arguments
             // has been refused where it is written.
             let mut seen = Vec::new();
-            if miscounted(program, callee, given).is_none()
+            let widths = read.pack_widths(packs_given);
+            if miscounted(program, callee, given, widths.as_deref()).is_none()
                 && let Some(fault) = field_fault(
                     program,
                     callee,
                     given,
-                    read.pack_widths(packs_given).as_deref(),
+                    widths.as_deref(),
                     (&[], 0),
                     &mut seen,
                 )
@@ -519,7 +520,8 @@ fn application_fault(
     } = ty
     {
         let callee = (*module, *declaration);
-        if let Some((declared, problem)) = miscounted(program, callee, arguments) {
+        if let Some((declared, problem)) = miscounted(program, callee, arguments, widths.as_deref())
+        {
             return Some(Miscount {
                 path: path.iter().map(|(name, _)| name.clone()).collect(),
                 field: path.last().map_or(declared, |(_, at)| *at),
@@ -670,10 +672,13 @@ fn spreads(argument: &Argument, packs: &[Location]) -> bool {
 
 /// Where the struct `callee` is declared and what is wrong with how many
 /// `arguments` an application gives it, if it is wrong (GEN-2, GEN-10).
+/// An inferred `widths` split checks each slot directly; a flat application
+/// checks the `StructType::taken` split via [`crate::read::flat_struct_arity`].
 fn miscounted(
     program: &Program,
     (module, declaration): (usize, usize),
     arguments: &[Argument],
+    widths: Option<&[usize]>,
 ) -> Option<(Location, String)> {
     // A sequence a caller has still to supply is counted in its instance.
     if arguments.iter().any(|argument| {
@@ -687,18 +692,45 @@ fn miscounted(
     let Detail::Struct(read) = program.modules[module].details.get(declaration)? else {
         return None;
     };
-    let given = arguments.len() as u64;
-    let (mut fewest, mut most) = (0_u64, Some(0_u64));
-    for generic in &read.generics {
-        let (minimum, maximum) = match generic.kind {
-            GenericKind::Pack { minimum, maximum } => (minimum, maximum),
-            _ => (1, Some(1)),
-        };
-        fewest = fewest.saturating_add(minimum);
-        most = most
-            .zip(maximum)
-            .and_then(|(most, more)| most.checked_add(more));
+    let declared = &program.modules[module].declarations[declaration];
+    if let Some(widths) = widths
+        && widths.len() == read.generics.len()
+        && widths.iter().sum::<usize>() == arguments.len()
+    {
+        for (generic, &width) in read.generics.iter().zip(widths) {
+            let (minimum, maximum) = match generic.kind {
+                GenericKind::Pack { minimum, maximum } => (minimum, maximum),
+                _ => (1, Some(1)),
+            };
+            let width = width as u64;
+            if width < minimum || maximum.is_some_and(|most| width > most) {
+                return Some((
+                    declared.at,
+                    format!(
+                        "`{}` cannot take {width} arguments for `{}`",
+                        declared.name, generic.name
+                    ),
+                ));
+            }
+        }
+        return None;
     }
+    let given = arguments.len() as u64;
+    let Some((fewest, most)) =
+        crate::read::flat_struct_arity(read.generics.iter().map(|generic| match generic.kind {
+            GenericKind::Pack { minimum, maximum } => Some((minimum, maximum)),
+            _ => None,
+        }))
+    else {
+        return Some((
+            declared.at,
+            format!(
+                "`{}` cannot be applied with a flat argument list: a pack after the first does \
+                 not admit 1 argument",
+                declared.name
+            ),
+        ));
+    };
     if given >= fewest && most.is_none_or(|most| given <= most) {
         return None;
     }
@@ -711,7 +743,6 @@ fn miscounted(
         Some(most) => format!("from {fewest} to {most} arguments"),
         None => format!("at least {}", count(fewest)),
     };
-    let declared = &program.modules[module].declarations[declaration];
     let verb = if given == 1 { "is" } else { "are" };
     Some((
         declared.at,

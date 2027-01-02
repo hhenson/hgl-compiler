@@ -1914,6 +1914,21 @@ const fn part_before(a: OrderedPart<Account>, b: OrderedPart<Account>) -> bool =
 struct LadderLots<const N: i64 = twice_of(RUNGS)> { lots: list<i64, N> }
 const fn ladder_lots(ladder: LadderLots) -> i64 => len(ladder.lots)
 
+# GEN-2a, GEN-10c, GEN-10d: only a struct whose only parameter is a pack
+# admitting none stands bare; a flat list gives each later pack one argument.
+struct SinglePack<...Ts> { entry: i64 }
+const fn bare_single_pack(x: SinglePack) -> i64 => x.entry
+struct Columns<...As, ...Bs> { entry: i64 }
+# expect-error(type, "generic.argument_count")
+const fn bare_columns(x: Columns) -> i64 => x.entry
+const fn applied_columns(x: Columns<i64>) -> i64 => x.entry
+struct Capped<...As{0:1}, ...Bs{0:1}> { entry: i64 }
+const fn capped_fits(x: Capped<i64, str>) -> i64 => x.entry
+# expect-error(type, "generic.argument_count")
+const fn capped_over(x: Capped<i64, str, bool>) -> i64 => x.entry
+# expect-error(type, "generic.argument_count")
+const fn capped_spread<...Us{3:4}>(x: Capped<...Us>) -> i64 => x.entry
+
 # TYPE-9, UNIT-13: a part behind an atomic is a constant too.
 struct LegBook { legs: list<atomic<Order>> }
 const BOOK: LegBook = LegBook(legs: [Order(lots: 4)])

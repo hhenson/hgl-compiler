@@ -9,8 +9,9 @@ analyser: partial
 - A positive `any T in field_types(Row) { T == list<i64, N> }` binds a list size in a bare struct application, before the defaults: the first field that fits where the `any` is the whole `requires`, and otherwise the one size that every fitting field gives. Left: fields that give different sizes beside another conjunct, a `Row` with parents or parameters, a binding of anything but a list size, and a view of a parameter.
 - A later argument widens a parameter to an abstract struct the type decided inherits from. A `list<T>`, a set or a dictionary of it is not widened (TYPE-3, #2375).
 - A struct named bare works out a default or an equality of its `requires` that compares by a `compare_` of the program, or holds a `type(e)`, after the parameters it names, in whatever order they stand (GEN-2d, OPS-12). Tests: `scalar_comparisons` (#5734).
+- A bare generic struct type is accepted (and suggested by near-name resolution) only when all parameters have defaults or its sole parameter is a pack that admits none (GEN-2a, GEN-10c.4). Flat written applications of a struct with several packs check every pack against the flat split (first pack absorbs the remainder, each later pack takes 1), including ranged pack forwarding at declaration (GEN-10d, #6021). Tests: `near_names::a_bare_type_can_take_its_defaults`, `types::a_struct_with_several_packs_is_counted_across_all_of_them`.
 - Left: a struct's default that gives another generic parameter to a value function, `const m: i64 = twice(n)`, has no value where the struct is named bare.
-- Left: packs; temporal bodies
+- Left: inferred pack splits for other generic call forms; temporal bodies
 
 lowering: partial
 

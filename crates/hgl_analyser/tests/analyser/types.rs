@@ -612,26 +612,41 @@ fn forwarded_packs_too_long_to_sum_are_still_counted() {
     );
 }
 
-/// GEN-2a, GEN-10c.4: only a struct whose only parameter is a pack that admits
-/// none may be named bare, and a struct with several packs sums every pack's
-/// cardinality bounds rather than keeping only the last.
+/// GEN-2a, GEN-10c.4, GEN-10d: only a struct whose only parameter is a pack
+/// that admits none may be named bare; a flat written application checks every
+/// pack against the `StructType::taken` split (first pack absorbs remainder,
+/// each later pack takes 1), including ranged pack forwarding at declaration.
 #[test]
 fn a_struct_with_several_packs_is_counted_across_all_of_them() {
     let checked = module(concat!(
         "struct Columns<...As, ...Bs> { entry: i64 }\n",
-        "struct RequiredFirst<...As{1}, ...Bs> { entry: i64 }\n",
+        "struct RequiredFirst<...As{1}, ...Bs{0:1}> { entry: i64 }\n",
         "struct Capped<...As{0:1}, ...Bs{0:1}> { entry: i64 }\n",
+        "struct NeedsTwo<...As, ...Bs{2}> { entry: i64 }\n",
         "const fn bare(x: Columns) -> i64 => x.entry\n",
+        "const fn columns_one(x: Columns<i64>) -> i64 => x.entry\n",
         "const fn bare_required(x: RequiredFirst) -> i64 => x.entry\n",
-        "const fn fits(x: Capped<i64, str>) -> i64 => x.entry\n",
-        "const fn too_many(x: Capped<i64, str, bool>) -> i64 => x.entry\n",
+        "const fn req_one(x: RequiredFirst<i64>) -> i64 => x.entry\n",
+        "const fn req_two(x: RequiredFirst<i64, str>) -> i64 => x.entry\n",
+        "const fn req_three(x: RequiredFirst<i64, str, bool>) -> i64 => x.entry\n",
+        "const fn capped_one(x: Capped<i64>) -> i64 => x.entry\n",
+        "const fn capped_two(x: Capped<i64, str>) -> i64 => x.entry\n",
+        "const fn capped_three(x: Capped<i64, str, bool>) -> i64 => x.entry\n",
+        "const fn ranged_over<...Us{3:4}>(x: Capped<...Us>) -> i64 => x.entry\n",
+        "const fn flat_excluded(x: NeedsTwo<i64, str, bool>) -> i64 => x.entry\n",
+        "const fn spread_excluded<...Us{2:3}>(x: NeedsTwo<...Us>) -> i64 => x.entry\n",
     ));
     assert_eq!(
         checked.summary(),
         [
-            "m.hgl:5:18 type/generic.argument_count GEN-2",
-            "m.hgl:6:27 type/generic.argument_count GEN-2",
-            "m.hgl:8:22 type/generic.argument_count GEN-2",
+            "m.hgl:6:18 type/generic.argument_count GEN-2",
+            "m.hgl:8:27 type/generic.argument_count GEN-2",
+            "m.hgl:9:21 type/generic.argument_count GEN-2",
+            "m.hgl:11:23 type/generic.argument_count GEN-2",
+            "m.hgl:14:26 type/generic.argument_count GEN-2",
+            "m.hgl:15:37 type/generic.argument_count GEN-2",
+            "m.hgl:16:27 type/generic.argument_count GEN-2",
+            "m.hgl:17:41 type/generic.argument_count GEN-2",
         ],
         "{}",
         checked.report

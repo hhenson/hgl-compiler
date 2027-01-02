@@ -314,6 +314,35 @@ fn add((fewest, most): Beside, (least, greatest): Beside) -> Beside {
     )
 }
 
+/// GEN-2a, GEN-10c, GEN-10d: how many arguments a flat written struct
+/// application takes under the `StructType::taken` split. Every non-pack
+/// parameter takes 1, the first pack takes its declared `(minimum, maximum)`
+/// range, and every later pack takes 1 (returning `None` where a later pack's
+/// bounds exclude 1).
+pub(crate) fn flat_struct_arity(
+    parameters: impl IntoIterator<Item = Option<(u64, Option<u64>)>>,
+) -> Option<Beside> {
+    let mut seen_pack = false;
+    parameters
+        .into_iter()
+        .try_fold((0, Some(0)), |total, pack| {
+            let takes = match pack {
+                None => (1, Some(1)),
+                Some((minimum, maximum)) if !seen_pack => {
+                    seen_pack = true;
+                    (minimum, maximum)
+                }
+                Some((minimum, maximum)) => {
+                    if minimum > 1 || maximum.is_some_and(|most| most < 1) {
+                        return None;
+                    }
+                    (1, Some(1))
+                }
+            };
+            Some(add(total, takes))
+        })
+}
+
 /// The types an application gives its pack: where the pack is declared, and
 /// the types, or `None` where they are not known.
 type HeldPack = (Location, Option<Vec<Type>>);
@@ -458,6 +487,9 @@ impl Slots {
     /// and the pack a number it takes. A pack spread twice has one length
     /// (GEN-10d, condition 4). For arguments with parameters after the pack.
     fn placed(&self, list: &[Written], kinds: bool, tries: &mut Tries) -> Result<bool, Undecided> {
+        if self.holds.1.is_some_and(|most| most < self.holds.0) {
+            return Ok(false);
+        }
         let spread = Spread::of(list.iter().map(|&(_, source, length)| (source, length)));
         let whole = spread.stretch(0..list.len(), self.takes(0..self.parameters.len()));
         if !kinds {
@@ -474,8 +506,7 @@ impl Slots {
             return (count, Some(count));
         }
         let fixed = count - 1;
-        let most = self.holds.1.and_then(|most| most.checked_add(fixed));
-        (fixed.saturating_add(self.holds.0), most)
+        add((fixed, Some(fixed)), self.holds)
     }
 
     /// True where the values of `list` from the first of `next` on can be
@@ -1012,28 +1043,36 @@ impl Reader<'_> {
         diagnostics: &mut Diagnostics,
     ) {
         let declaration: &Declaration = &self.program.modules[target.0].declarations[target.1];
-        // How many the type declares: its fixed parameters, and what each
-        // pack among them may add (GEN-10).
-        // A cardinality may be any integer literal, so the sums are
-        // taken with care. `saturating_add` stops at the largest `u64`
-        // where a sum would pass it; `checked_add` gives `None`, which
-        // here is no limit.
-        let mut fewest: u64 = 0;
-        let mut most: Option<u64> = Some(0);
+        // How many the type declares under the flat `StructType::taken` split
+        // (GEN-10c, GEN-10d).
         let forms = self
             .body_of(target)
             .map(|(_, body)| generic_forms(body))
             .unwrap_or_default();
-        for (_, _, form) in &forms {
-            let (minimum, maximum) = match form {
-                Form::Pack(minimum, maximum) => (*minimum, *maximum),
-                Form::Plain | Form::Value => (1, Some(1)),
-            };
-            fewest = fewest.saturating_add(minimum);
-            most = most
-                .zip(maximum)
-                .and_then(|(most, more)| most.checked_add(more));
-        }
+        let arity = flat_struct_arity(forms.iter().map(|(_, _, form)| match form {
+            Form::Pack(minimum, maximum) => Some((*minimum, *maximum)),
+            Form::Plain | Form::Value => None,
+        }));
+        let Some((fewest, most)) = arity else {
+            if list.is_none() && position.bare {
+                return;
+            }
+            diagnostics.emit(
+                error(
+                    Category::Type,
+                    codes::GENERIC_ARGUMENT_COUNT,
+                    self.at(name.span),
+                    format!(
+                        "`{}` cannot be applied with a flat argument list: a pack after the first \
+                         does not admit 1 argument",
+                        declaration.name
+                    ),
+                    "GEN-2",
+                )
+                .with_related(declaration.at, "declared here"),
+            );
+            return;
+        };
         let takes = match most {
             Some(most) if most == fewest => arguments(fewest),
             Some(most) => format!("from {fewest} to {most} arguments"),
@@ -1047,11 +1086,6 @@ impl Reader<'_> {
             forms.is_empty() || matches!(forms.as_slice(), [(_, _, Form::Pack(0, _))]);
         let problem = match list {
             None if bare_allowed || position.bare => return,
-            None if fewest == 0 => format!(
-                "`{}` is a generic type and is given no arguments: only a struct whose only \
-                 parameter is a pack that admits none may be named bare",
-                declaration.name
-            ),
             None => format!(
                 "`{}` is a generic type and is given no arguments: it takes {takes}",
                 declaration.name
@@ -1281,21 +1315,26 @@ impl Reader<'_> {
         let declaration =
             target.map(|(module, index)| &self.program.modules[module].declarations[index]);
         let target_name = declaration.map_or(String::new(), |target| target.name.clone());
+        let is_struct = declaration.is_some_and(|target| target.kind == DeclarationKind::Struct);
         let pack = slots
             .iter()
             .position(|&slot| matches!(forms[slot].2, Form::Pack(..)));
         let after = pack
-            .filter(|_| declaration.is_some_and(|target| target.kind == DeclarationKind::Struct))
+            .filter(|_| is_struct)
             .map_or(0, |pack| parameters.len() - pack - 1);
-        // Among several packs nothing here divides the arguments.
+        // GEN-10c, GEN-10d: in a flat struct application (`StructType::taken`),
+        // the first pack absorbs the remainder and every later pack takes 1.
+        // ERR-9: `{1:0}` has been reported, and is read as `{1}`.
         let mut packs = slots.iter().filter_map(|&slot| match forms[slot].2 {
-            Form::Pack(fewest, most) => Some((fewest, most)),
+            Form::Pack(fewest, most) => Some((fewest, most.map(|most| most.max(fewest)))),
             _ => None,
         });
-        // ERR-9: `{1:0}` has been reported, and is read as `{1}`.
-        let holds = match (packs.next(), packs.next()) {
-            (Some((fewest, most)), None) => (fewest, most.map(|most| most.max(fewest))),
-            _ => (0, None),
+        let first = packs.next();
+        let later_valid = packs.all(|(fewest, most)| fewest <= 1 && most.is_none_or(|m| m >= 1));
+        let holds = match first {
+            Some(_) if is_struct && !later_valid => (1, Some(0)),
+            Some(bounds) => bounds,
+            None => (0, None),
         };
         let given = Slots {
             parameters,

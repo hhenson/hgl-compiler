@@ -259,7 +259,9 @@ impl Typer<'_> {
     }
 
     /// GEN-3b.5, GEN-7d, GEN-13b: true where the relations of `arm` leave a
-    /// parameter or the type of a value no choice in common.
+    /// parameter or the type of a value no surviving choice, either by an
+    /// empty intersection or because every finite candidate is ruled out by
+    /// the arm's exclusions (such as `type(N) == i64 && type(N) != i64`).
     pub(super) fn arm_contradictory(&self, arm: &[ArmTerm]) -> bool {
         let own = self.env.generic_locations();
         let relations: Vec<_> = arm
@@ -274,8 +276,57 @@ impl Typer<'_> {
                 field: None,
             })
             .collect();
-        self.domains_of_relations(relations, &own, false, None, None)
-            .contradictory()
+        let domains = self.domains_of_relations(relations, &own, false, None, None);
+        if domains.contradictory() {
+            return true;
+        }
+        let singletons: Vec<(Location, &Argument)> = domains
+            .groups
+            .iter()
+            .filter_map(|group| match group.choices.as_deref() {
+                Some([only]) => Some((group, only)),
+                _ => None,
+            })
+            .flat_map(|(group, only)| {
+                group.slots.iter().filter_map(move |slot| match slot {
+                    FiniteSlot::Parameter(at) | FiniteSlot::ValueType(at) => Some((*at, only)),
+                    FiniteSlot::Member(..) => None,
+                })
+            })
+            .collect();
+        for group in &domains.groups {
+            let Some(choices) = group.choices.as_deref() else {
+                continue;
+            };
+            if choices.len() > crate::INSTANCES {
+                continue;
+            }
+            let slots: Vec<Location> = group
+                .slots
+                .iter()
+                .filter_map(|slot| match slot {
+                    FiniteSlot::Parameter(at) | FiniteSlot::ValueType(at) => Some(*at),
+                    FiniteSlot::Member(..) => None,
+                })
+                .collect();
+            if slots.is_empty() {
+                continue;
+            }
+            let survives = choices.iter().any(|choice| {
+                let mut trial: Vec<(Location, &Argument)> =
+                    slots.iter().map(|&at| (at, choice)).collect();
+                for &(at, value) in &singletons {
+                    if !trial.iter().any(|(seen, _)| *seen == at) {
+                        trial.push((at, value));
+                    }
+                }
+                self.admits_trial_in(&trial, arm)
+            });
+            if !survives {
+                return true;
+            }
+        }
+        false
     }
 
     /// Read one condition. A disjunction branch supplies the pack bounds
