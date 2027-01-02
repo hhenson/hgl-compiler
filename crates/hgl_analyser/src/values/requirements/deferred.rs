@@ -369,22 +369,21 @@ impl<'a> Typer<'a> {
     /// ERR-9, GEN-7j: in a default read with a call's arguments, a written
     /// type in a selected arm whose size is at fault in the current loop pass
     /// is read as unknown so no follow-on `type.mismatch` is told beside the
-    /// size fault (#5925). Types whose size fails from the generic arguments
-    /// alone were already forgotten by `Projected::forget_faulty_sizes`.
+    /// size fault (#5925). Eligible keys were retained once during
+    /// `Projected::forget_faulty_sizes` so pass reads only check membership
+    /// and evaluate the pass-dependent size.
     fn pass_size_at_fault(&self, owner: OwnerId, used: Use) -> bool {
-        if self.env.inputs.faulty_sizes.is_none()
-            || (self.flow.bound().is_empty() && self.flow.field_passes().is_empty())
-        {
+        if self.flow.bound().is_empty() && self.flow.field_passes().is_empty() {
+            return false;
+        }
+        let Some(candidates) = self.env.inputs.branch_size_candidates else {
+            return false;
+        };
+        let key = self.env.tree().annotation_key(owner, used);
+        if !candidates.contains(&key) {
             return false;
         }
         let program = self.env.program;
-        let key = self.env.tree().annotation_key(owner, used);
-        if !crate::values::tables::unjudged_branches(program, owner)
-            .into_iter()
-            .any(|branch| program.body_tree.contains_term(branch, key))
-        {
-            return false;
-        }
         let Some(raw) = program.written_of(owner, used) else {
             return false;
         };
