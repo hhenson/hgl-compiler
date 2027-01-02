@@ -1461,7 +1461,7 @@ test src {
 }
 "#;
 
-/// TIME-12, CAP-6: this route fixes its one key in source (GEN-7).
+/// TIME-15, CAP-6: this route fixes its one key in source (GEN-7).
 #[test]
 fn one_key_forwarded_to_two_const_slots_stays_fixed() {
     let checked = check(&[("m.hgl", SAME_KEY_ROUTES)]);
@@ -1473,7 +1473,7 @@ fn one_key_forwarded_to_two_const_slots_stays_fixed() {
     );
 }
 
-/// TIME-12, CAP-6: this route fixes its one key in source (GEN-7).
+/// TIME-15, CAP-6: this route fixes its one key in source (GEN-7).
 #[test]
 fn a_selected_store_candidate_does_not_close_another_instances_cycle() {
     let checked = check(&[("m.hgl", SELECTED_KEY_ROUTE)]);
