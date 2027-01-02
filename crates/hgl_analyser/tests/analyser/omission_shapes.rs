@@ -225,6 +225,36 @@ struct Box<T> { member: T }
             "k in {0, 1}",
             rejected,
         ),
+        (
+            "const k: i64, N",
+            "First<k, atomic<Quote>>?",
+            "k in {0, 1} && (k == 0 || (type(N) == i64 && type(N) == bool))",
+            "",
+        ),
+        (
+            "const k: i64, N, K",
+            "First<k, atomic<Quote>>?",
+            "k in {0, 1} && (k == 0 || (type(N) == type(K) && type(N) == i64 && type(K) == bool))",
+            "",
+        ),
+        (
+            "const k: i64, N",
+            "First<k, atomic<Quote>>?",
+            "k in {0, 1} && (k == 0 || !(type(N) != i64 || type(N) != bool))",
+            "",
+        ),
+        (
+            "const k: i64, N",
+            "First<k, atomic<Quote>>?",
+            "k in {0, 1} && (k == 0 || (type(N) in {i64, bool} && type(N) == bool))",
+            rejected,
+        ),
+        (
+            "const k: i64, N",
+            "First<k, atomic<Quote>>?",
+            "k in {0, 1} && (k == 1 || (type(N) == i64 && type(N) == bool))",
+            rejected,
+        ),
         ("const k: i64", "First<k, atomic<i64>>?", "k in {0, 1}", ""),
         (
             "const k: i64",

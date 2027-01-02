@@ -773,6 +773,40 @@ channel bad_shared<const k: i64>(send: Both<k, i64, atomic<Pair>, atomic<Pair>>?
     );
 }
 
+/// GEN-10d, GEN-17, SVC-41, TYPE-12: a channel follows every type pack of a
+/// struct, not only the first. In a flat application each pack after the first
+/// holds one argument, so indexing or expanding it still exposes an `atomic`.
+#[test]
+fn a_channel_follows_every_pack_of_a_struct() {
+    channels(
+        r#"struct S<const k: i64, ...As, ...Ps> {
+    left: tuple<...As>
+    right: Ps[k]
+}
+channel bad(send: S<0, i64, atomic<list<i64>>>?) #! local:type/channel.type SVC-41
+channel good(send: S<0, i64, list<i64>>?)
+channel bad_sym<const k: i64>(send: S<k, i64, atomic<list<i64>>>?) #! local:type/channel.type SVC-41
+channel good_sym<const k: i64>(send: S<k, i64, i64>?)
+struct Shared<const k: i64, ...As, ...Ps> {
+    first: As[k]
+    second: Ps[k]
+}
+channel bad_shared_key<const k: i64>(send: Shared<k, atomic<list<i64>>, i64, atomic<list<i64>>, i64>?) #! local:type/channel.type SVC-41
+channel good_shared_key<const k: i64>(send: Shared<k, atomic<list<i64>>, i64, i64>?)
+struct Expanded<...As, ...Ps> {
+    left: delta<tuple<...As>>
+    right: tuple<...list<Ps>>
+}
+channel bad_expanded_empty(send: Expanded<atomic<list<i64>>>?) #! local:type/channel.type SVC-41
+channel bad_expanded(send: Expanded<i64, atomic<list<i64>>>?) #! local:type/channel.type SVC-41
+channel good_expanded(send: Expanded<atomic<list<i64>>, i64>?)
+struct Passed<const k: i64, ...As, ...Ps> { inner: S<k, ...As, ...Ps> }
+channel bad_passed(send: Passed<0, i64, atomic<list<i64>>>?) #! local:type/channel.type SVC-41
+channel good_passed(send: Passed<0, i64, list<i64>>?)
+"#,
+    );
+}
+
 /// GEN-17a, GEN-10d, SVC-41: an index that is not near one end of a pack can
 /// be near the other, and never near both in a pack that is long enough. So
 /// fields that need different ends have no common key, whatever the length.

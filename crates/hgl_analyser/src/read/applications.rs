@@ -1012,39 +1012,46 @@ impl Reader<'_> {
         diagnostics: &mut Diagnostics,
     ) {
         let declaration: &Declaration = &self.program.modules[target.0].declarations[target.1];
-        // How many the type declares: its fixed parameters, and what a
+        // How many the type declares: its fixed parameters, and what each
         // pack among them may add (GEN-10).
-        let mut fixed: u64 = 0;
-        let mut pack = None;
+        // A cardinality may be any integer literal, so the sums are
+        // taken with care. `saturating_add` stops at the largest `u64`
+        // where a sum would pass it; `checked_add` gives `None`, which
+        // here is no limit.
+        let mut fewest: u64 = 0;
+        let mut most: Option<u64> = Some(0);
         let forms = self
             .body_of(target)
             .map(|(_, body)| generic_forms(body))
             .unwrap_or_default();
         for (_, _, form) in &forms {
-            match form {
-                Form::Pack(minimum, maximum) => pack = Some((*minimum, *maximum)),
-                Form::Plain | Form::Value => fixed += 1,
-            }
+            let (minimum, maximum) = match form {
+                Form::Pack(minimum, maximum) => (*minimum, *maximum),
+                Form::Plain | Form::Value => (1, Some(1)),
+            };
+            fewest = fewest.saturating_add(minimum);
+            most = most
+                .zip(maximum)
+                .and_then(|(most, more)| most.checked_add(more));
         }
-        // A cardinality may be any integer literal, so the sums are
-        // taken with care. `saturating_add` stops at the largest `u64`
-        // where a sum would pass it; `checked_add` gives `None`, which
-        // here is no limit.
-        let fewest = fixed.saturating_add(pack.map_or(0, |(minimum, _)| minimum));
-        // `None`: no limit.
-        let most = match pack {
-            None => Some(fixed),
-            Some((_, maximum)) => maximum.and_then(|maximum| fixed.checked_add(maximum)),
-        };
         let takes = match most {
             Some(most) if most == fewest => arguments(fewest),
             Some(most) => format!("from {fewest} to {most} arguments"),
             None => format!("at least {}", arguments(fewest)),
         };
 
+        // GEN-2a, GEN-10c.4: a bare struct type stands only where it has no
+        // generic parameters, each parameter has a default (handled before
+        // this check), or its only parameter is a pack that admits none.
+        let bare_allowed =
+            forms.is_empty() || matches!(forms.as_slice(), [(_, _, Form::Pack(0, _))]);
         let problem = match list {
-            // A type that needs none may be named bare.
-            None if fewest == 0 || position.bare => return,
+            None if bare_allowed || position.bare => return,
+            None if fewest == 0 => format!(
+                "`{}` is a generic type and is given no arguments: only a struct whose only \
+                 parameter is a pack that admits none may be named bare",
+                declaration.name
+            ),
             None => format!(
                 "`{}` is a generic type and is given no arguments: it takes {takes}",
                 declaration.name

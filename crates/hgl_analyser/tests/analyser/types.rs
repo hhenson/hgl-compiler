@@ -612,6 +612,32 @@ fn forwarded_packs_too_long_to_sum_are_still_counted() {
     );
 }
 
+/// GEN-2a, GEN-10c.4: only a struct whose only parameter is a pack that admits
+/// none may be named bare, and a struct with several packs sums every pack's
+/// cardinality bounds rather than keeping only the last.
+#[test]
+fn a_struct_with_several_packs_is_counted_across_all_of_them() {
+    let checked = module(concat!(
+        "struct Columns<...As, ...Bs> { entry: i64 }\n",
+        "struct RequiredFirst<...As{1}, ...Bs> { entry: i64 }\n",
+        "struct Capped<...As{0:1}, ...Bs{0:1}> { entry: i64 }\n",
+        "const fn bare(x: Columns) -> i64 => x.entry\n",
+        "const fn bare_required(x: RequiredFirst) -> i64 => x.entry\n",
+        "const fn fits(x: Capped<i64, str>) -> i64 => x.entry\n",
+        "const fn too_many(x: Capped<i64, str, bool>) -> i64 => x.entry\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:5:18 type/generic.argument_count GEN-2",
+            "m.hgl:6:27 type/generic.argument_count GEN-2",
+            "m.hgl:8:22 type/generic.argument_count GEN-2",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
 /// TYPE-3: "Generic applications are invariant by origin and complete
 /// canonical arguments, a value argument by its value (UNIT-13)." Two
 /// applications are one type when their arguments are the same: a
