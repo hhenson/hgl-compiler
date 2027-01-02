@@ -201,42 +201,28 @@ test a_compared_change {
 
 # TIME-7g: a change that gives an absent entry nothing adds no key, and gives an unset
 # dictionary no value. A second write, in a branch not taken, changes none of it (#5881).
-fn to_entry(id: str, quote: Quote) -> dict<str, Quote> {
+fn to_entry<T>(id: str, value: T) -> dict<str, T> {
     inject out
-    when modified(id) && valid(quote) { out[id] = quote }
+    when modified(id) && valid(value) { out[id] = value }
 }
-fn to_entry_twice(id: str, quote: Quote) -> dict<str, Quote> {
+fn to_entry_twice<T>(id: str, value: T) -> dict<str, T> {
     inject out
-    when modified(id) && valid(quote) {
-        out[id] = quote
-        if id == "z" { out["y"] = quote }
+    when modified(id) && valid(value) {
+        out[id] = value
+        if id == "z" { out["y"] = value }
     }
 }
-fn is_set(id: str, book: dict<str, Quote>) -> bool { when modified(id) && valid([]) { return valid(book) } }
-fn set_once(id: str, quote: Quote) -> bool => is_set(id, to_entry(id, quote))
-fn set_twice(id: str, quote: Quote) -> bool => is_set(id, to_entry_twice(id, quote))
-fn to_rows(id: str, row: list<i64, 2>) -> dict<str, list<i64, 2>> {
-    inject out
-    when modified(id) && valid(row) { out[id] = row }
-}
-fn to_rows_twice(id: str, row: list<i64, 2>) -> dict<str, list<i64, 2>> {
-    inject out
-    when modified(id) && valid(row) {
-        out[id] = row
-        if id == "z" { out["y"] = row }
-    }
-}
-fn has_rows(id: str, rows: dict<str, list<i64, 2>>) -> bool { when modified(id) && valid([]) { return valid(rows) } }
-fn rows_once(id: str, row: list<i64, 2>) -> bool => has_rows(id, to_rows(id, row))
-fn rows_twice(id: str, row: list<i64, 2>) -> bool => has_rows(id, to_rows_twice(id, row))
+fn is_set<T>(id: str, book: dict<str, T>) -> bool { when modified(id) && valid([]) { return valid(book) } }
+fn set_once<T>(id: str, value: T) -> bool => is_set(id, to_entry(id, value))
+fn set_twice<T>(id: str, value: T) -> bool => is_set(id, to_entry_twice(id, value))
 test nothing_for_an_absent_entry {
     let first = Quote(bid: 1, ask: 3)
-    assert eval to_entry(["a", "b"], [first, delta<Quote>(removed: {"bid",})]) == [{"a": first}, _]
-    assert eval to_entry_twice(["a", "b"], [first, delta<Quote>(removed: {"bid",})]) == [{"a": first}, _]
-    assert eval set_once([_, "a"], [first, delta<Quote>(removed: {"bid",})]) == [_, false]
-    assert eval set_twice([_, "a"], [first, delta<Quote>(removed: {"bid",})]) == [_, false]
-    assert eval rows_once([_, "a", "b"], [[1, 2], delta<list<i64, 2>>(removed: {0,}), delta<list<i64, 2>>(updated: {1: 5})]) == [_, false, true]
-    assert eval rows_twice([_, "a", "b"], [[1, 2], delta<list<i64, 2>>(removed: {0,}), delta<list<i64, 2>>(updated: {1: 5})]) == [_, false, true]
+    assert eval to_entry<Quote>(["a", "b"], [first, delta<Quote>(removed: {"bid",})]) == [{"a": first}, _]
+    assert eval to_entry_twice<Quote>(["a", "b"], [first, delta<Quote>(removed: {"bid",})]) == [{"a": first}, _]
+    assert eval set_once<Quote>([_, "a"], [first, delta<Quote>(removed: {"bid",})]) == [_, false]
+    assert eval set_twice<Quote>([_, "a"], [first, delta<Quote>(removed: {"bid",})]) == [_, false]
+    assert eval set_once<list<i64, 2>>([_, "a", "b"], [[1, 2], delta<list<i64, 2>>(removed: {0,}), delta<list<i64, 2>>(updated: {1: 5})]) == [_, false, true]
+    assert eval set_twice<list<i64, 2>>([_, "a", "b"], [[1, 2], delta<list<i64, 2>>(removed: {0,}), delta<list<i64, 2>>(updated: {1: 5})]) == [_, false, true]
 }
 
 # eval-run: compiler, 12 tests: what a scalar and a composite published, with what it lost, and changes written with computed positions, by one record for both targets

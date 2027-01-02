@@ -125,23 +125,23 @@ passed
 test demo.composite_deltas::a_compared_change
 passed
 test demo.composite_deltas::nothing_for_an_absent_entry
-eval 234
+eval 220
 cell 0 delta<dict<str, demo.composite_deltas::Quote>>(updated: {"a": delta<demo.composite_deltas::Quote>(bid: 1, ask: 3)}), holding {"a": demo.composite_deltas::Quote(bid: 1, ask: 3)}
 ended
-eval 235
+eval 221
 cell 0 delta<dict<str, demo.composite_deltas::Quote>>(updated: {"a": delta<demo.composite_deltas::Quote>(bid: 1, ask: 3)}), holding {"a": demo.composite_deltas::Quote(bid: 1, ask: 3)}
 ended
-eval 236
+eval 222
 cell 1 false
 ended
-eval 237
+eval 223
 cell 1 false
 ended
-eval 238
+eval 224
 cell 1 false
 cell 2 true
 ended
-eval 239
+eval 225
 cell 1 false
 cell 2 true
 ended
