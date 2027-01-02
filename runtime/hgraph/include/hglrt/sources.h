@@ -44,6 +44,20 @@ struct trait_base<constant_error_tag, T> : std::bool_constant<std::is_same_v<T, 
 template <class T>
 struct trait_base<unknown_identity_tag, T> : std::bool_constant<std::is_same_v<T, any> || abstract_value<T>> {};
 
+// TYPE-25: a key with parts holds its value whole, what it does not go by too.
+template <class T, class By>
+struct trait_children_spec<constant_error_tag, keyed<T, By>> {
+    static constexpr std::span<const trait_node* const> value() {
+        return trait_edge_holder<constant_error_tag, T>::value;
+    }
+};
+template <class T, class By>
+struct trait_children_spec<unknown_identity_tag, keyed<T, By>> {
+    static constexpr std::span<const trait_node* const> value() {
+        return trait_edge_holder<unknown_identity_tag, T>::value;
+    }
+};
+
 /// Walk the stored types, including fields of recursive structs (ERR-4).
 template <class T>
 inline constexpr bool constant_holds_error = trait_reach<true>(&trait_node_holder<constant_error_tag, T>::value);

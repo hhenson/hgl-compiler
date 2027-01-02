@@ -194,6 +194,8 @@ hgl-rust: partial
   Tested in `every_other_struct_form_is_named` and `a_struct_is_held_as_a_whole`.
 - A node puts a struct, a tuple or a fixed list together with every part
   written, and each part of the result is a connection of its own (#4543).
+  The engine indexes fixed-list positions by the number of leaves per element
+  when linking a result or following a dictionary field (#4825).
 - Value code puts together and reads a struct or a tuple of any ordinary values, a
   generic struct too, and a node gives one that a function made (#4683).
 - A field of a struct and a position of a tuple, in a local, can be assigned (#5199).
@@ -1265,7 +1267,20 @@ analyser: partial
 - A pack that a struct passes on, `Inner<...Ts>`, gives each entry to the parameter that takes it: the entry keeps its parts where that parameter stands in a key (condition 8, GEN-10, GEN-17, #4614). An entry that `Ts[k]` does not select loses them where `k` is a literal, a parameter given a known integer, a constant that is one, or the minus of these. Left: where a struct passes on any other index, as the `k + 1` of `Indexed<k + 1, ...Ts>`, each entry that it could select keeps its parts, also one that reaches no key. Tests: `types::key_parts_follow_each_entry_of_a_forwarded_pack`, `types::key_parts_follow_a_pack_given_whole_inside_a_pattern`, `types::key_parts_follow_the_selected_entry_of_a_pack`, `types::key_parts_wait_for_a_pack_yet_to_be_expanded`.
 - EXPR-9, EXPR-22 and TYPE-16h compare constant keys by their declared parts, including nested fields, null paths, constructor defaults and the type that an `any` contains (TYPE-8). A mesh's key without `type` can warn `mesh.key_struct` (GEN-40).
 
+lowering: done
+
+- Resolves the parts of a key to the places of their fields, through a tuple, a list, a nullable, a dictionary and a `result` (`hgl_lower::types::key_by`). A literal whose keys go by parts has no known number of members.
+
 hgraph: partial
 
+- A key with parts is the whole value, compared and hashed by those parts alone (`hglrt::keyed`, `key_parts.h`). The `==` of the struct does not change. A loop, a callback's key and a client's argument have the plain value.
+- A key with parts that selects an entry of a temporal dictionary, to read or to write it, is asked for an `f64` in those parts before it is looked up, also in an empty dictionary (condition 3).
+- Sets, dictionaries, their deltas and traces keep the first value of a key while it is there. An evaluation that takes a key out and brings it back leaves the value held before it, and of a key that it did not hold the value that last brought it (condition 5). So it is of a key without parts of its own that has such keys inside, a set of them, a struct with a field `items: set<Option with key {.id}>`, or an abstract struct that is such a struct (TYPE-1, TYPE-3). A value written whole leaves the value held of each key that is there and in it, whatever wrote it before (TIME-7, condition 4). A trace's change that sets no part of an absent entry brings no key. Tests: `demo.selected_keys`, `key_parts_tests.cpp`.
+- A joined map takes the key of a child from the first split argument that has it as the child starts (core's MAP-5). Clients of a `subscribe` share a stream by the parts (SVC-5). Tests: `examples.key_parts`, `examples.key_places` and `demo.selected_keys` of the fixtures, `key_parts_tests.cpp`.
 - Reflected text puts `type` first, then fields in declaration order at each level, including specialized fields (condition 6, TYPE-18).
-- Comparison and hashing by selected parts, retention of the first value, and their use in deltas, traces and subscriptions remain open (#3966).
+- Left: a generic struct whose parameter comes with a key's parts (condition 8, #4433), and a dictionary with such a key whose values have a plain abstract struct in them (TIME-9a). Both are refused as a type that is not written.
+
+hgl-rust: partial
+
+- The engine's table keeps the value that brought a key whose equality leaves some of it out, as conditions 4 and 5 say.
+- Left: emission. The target writes no set or dictionary with a key that goes by chosen fields. It refuses such a program at build time with its ordinary message, until the slice of `docs/design/hgl-rust/PLAN.md` that brings the parts of keys.

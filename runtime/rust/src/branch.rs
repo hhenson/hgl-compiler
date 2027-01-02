@@ -27,9 +27,8 @@ mod result;
 pub(crate) use result::Told;
 pub use result::{BranchResult, BranchWires, Single};
 
-/// One fully linked child. A default has no label.
-pub(crate) struct Branch<K, V: BranchResult> {
-    pub(crate) key: Option<K>,
+/// One fully linked child, in construction order.
+pub(crate) struct Branch<V: BranchResult> {
     pub(crate) plan: Plan,
     pub(crate) ports: Box<[(Source, Tell)]>,
     pub(crate) result: V::Links,
@@ -65,7 +64,9 @@ pub(crate) struct Host<K, V: BranchResult> {
     pub(crate) desc: &'static NodeDesc,
     pub(crate) at: Off<Node<V, State<K>>>,
     pub(crate) selector: Link<K>,
-    pub(crate) branches: Box<[Branch<K, V>]>,
+    pub(crate) branches: Box<[Branch<V>]>,
+    pub(crate) labels: std::collections::HashMap<K, usize>,
+    pub(crate) default: Option<usize>,
     pub(crate) omitted_else: bool,
     /// How many readers, the first ones, hear also of keys without a value (MAP-10).
     pub(crate) splitters: usize,
@@ -220,8 +221,7 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
 
     /// The branch for this value of the selector.
     fn chosen(&self, key: &K) -> Option<usize> {
-        let of = |key: Option<&K>| self.branches.iter().position(|b| b.key.as_ref() == key);
-        of(Some(key)).or_else(|| of(None))
+        self.labels.get(key).copied().or(self.default)
     }
 
     /// Stops before starting, even where the same default is chosen again.

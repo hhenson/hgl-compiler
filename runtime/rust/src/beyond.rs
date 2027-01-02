@@ -276,16 +276,13 @@ impl<K: Key, P: EntryParts, T: Stored> Endpoint<T> for EntryPart<K, P> {
         self.dict.read(from, &mut |dict| {
             if let Some(place) = dict.named(self.entry)
                 && place.stamp() > crate::NEVER
-            {
-                let mut nth = self.nth;
-                if let Some(leaf) = place
+                && let Some(leaf) = place
                     .inside()
                     .0
-                    .leaf(&mut nth)
+                    .leaf(self.nth)
                     .and_then(|leaf| leaf.downcast_ref::<Stamped<T>>())
-                {
-                    read(leaf.inside());
-                }
+            {
+                read(leaf.inside());
             }
         });
     }
@@ -296,9 +293,8 @@ impl<K: Key, P: EntryParts, T: Stored> Endpoint<T> for EntryPart<K, P> {
             .place()
             .and_then(|stamped| stamped.inside().named(self.entry))
             .and_then(|place| {
-                let mut nth = self.nth;
                 let parts = In::new(place, seen.now).value()?;
-                let leaf: &Stamped<T> = parts.0.leaf(&mut nth)?.downcast_ref()?;
+                let leaf: &Stamped<T> = parts.0.leaf(self.nth)?.downcast_ref()?;
                 Some(In::new(leaf, seen.now))
             });
         let Some(input) = leaf else {

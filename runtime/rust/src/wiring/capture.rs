@@ -68,7 +68,7 @@ impl Wiring {
         let rank = self.child_rank(&child);
         let given = child.result.iter().flat_map(|result| &result.nodes);
         let given: Vec<_> = given.map(|&node| child.graph.is_reference(node)).collect();
-        let (edges, mut uses) = child.child_edges(0, Some(restart), |_| false);
+        let (edges, mut uses) = child.argument_edges(0, Some(restart), |_| false);
         uses.stops = true;
         let error = Rc::new(Cell::new(None));
         let (kind, Hosts(hosts)) = self.kinds.of::<Hosts<W::Out>>();
@@ -137,9 +137,9 @@ impl<V: BranchResult> Kind for Hosts<V> {
         self.0[node as usize].place.link(into);
     }
 
-    fn parts(&self, node: u32, show: &mut dyn FnMut(u32, &dyn Any)) {
+    fn parts(&self, node: u32, nth: u32, show: &mut dyn FnMut(u32, &dyn Any)) {
         if let Some(at) = self.0[node as usize].place.at {
-            <V as Stored>::parts(at.link(), show);
+            <V as Stored>::parts(at.link(), Some(nth), show);
         }
     }
 
