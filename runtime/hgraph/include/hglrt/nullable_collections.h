@@ -43,6 +43,7 @@ class NullablePublisher {
 
     /// Whether the cells so far leave a value, a null among them (TYPE-15).
     [[nodiscard]] bool valid() const { return null_ || held_.valid(); }
+    [[nodiscard]] bool holds() const { return null_ || holds_entry(held_); }
 
   private:
     delta_t<std::optional<V>> null() {

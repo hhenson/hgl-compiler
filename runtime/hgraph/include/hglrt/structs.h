@@ -2090,6 +2090,7 @@ class StructWriter {
 
     /// Whether a field has a value, or, of a struct with none, whether it is given.
     [[nodiscard]] bool valid() const { return count == 0 ? given_ : any_valid(parts_); }
+    [[nodiscard]] bool holds() const { return count == 0 ? given_ : any_holds(parts_); }
 
   private:
     [[maybe_unused]] typename parts_for<std::make_index_sequence<count>>::type parts_{};
@@ -2193,6 +2194,7 @@ class AbstractStructWriter {
 
     /// Whether a field has a value, or, of a struct with none, whether it is given.
     [[nodiscard]] bool valid() const { return count == 0 ? given_ : any_valid(parts_); }
+    [[nodiscard]] bool holds() const { return count == 0 ? given_ : any_holds(parts_); }
 
   private:
     [[maybe_unused]] typename parts_for<std::make_index_sequence<count>>::type parts_{};

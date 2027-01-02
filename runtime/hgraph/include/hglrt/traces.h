@@ -823,13 +823,49 @@ class Publisher {
     bool valid_ = false;
 };
 
+/// Whether `asks` is true of one of `writers`, a list or a tuple of them.
+template <class Writers, class F>
+bool any_writer(const Writers& writers, const F& asks) {
+    if constexpr (requires { writers.begin(); }) {
+        return std::ranges::any_of(writers, asks);
+    } else {
+        return std::apply([&asks](const auto&... writer) { return (asks(writer) || ...); }, writers);
+    }
+}
+
 /// Whether one of the parts that `writers` publish has a value.
 template <class Writers>
 bool any_valid(const Writers& writers) {
-    if constexpr (requires { writers.begin(); }) {
-        return std::ranges::any_of(writers, [](const auto& writer) { return writer.valid(); });
+    return any_writer(writers, [](const auto& writer) { return writer.valid(); });
+}
+
+/// Whether the cells so far give `writer` a value, or a list in it a length with no
+/// value (TIME-7, TYPE-16): what an entry needs for a dictionary to add its key. A
+/// writer that can hold a length says so itself (`holds`).
+template <class W>
+bool holds_entry(const W& writer) {
+    if constexpr (requires { writer.holds(); }) {
+        return writer.holds();
     } else {
-        return std::apply([](const auto&... writer) { return (writer.valid() || ...); }, writers);
+        return writer.valid();
+    }
+}
+
+/// Whether one of the parts that `writers` publish is what `holds_entry` asks.
+template <class Writers>
+bool any_holds(const Writers& writers) {
+    return any_writer(writers, [](const auto& writer) { return holds_entry(writer); });
+}
+
+/// Puts in `updated` what `publish` gives of the writer of `key`'s entry, one of
+/// `entries`, under the value of the key that the input holds (TYPE-25.4). A change that
+/// sets no part adds no key (TIME-7): the value that later brings the key is the first.
+template <class Entries, class Updated, class F>
+void publish_entry(Entries& entries, const typename Entries::key_type& key, Updated& updated, const F& publish) {
+    const auto [at, added] = entries.try_emplace(key);
+    updated.insert_or_assign(at->first, publish(at->second));
+    if (added && !holds_entry(at->second)) {
+        entries.erase(at);
     }
 }
 
@@ -924,6 +960,8 @@ class Publisher<list<V>> {
     /// A growing list is valid with no position, once it is given, and otherwise
     /// where a position is.
     [[nodiscard]] bool valid() const { return given_ && (positions_.empty() || any_valid(positions_)); }
+    /// Given, it has a length where it has no value.
+    [[nodiscard]] bool holds() const { return given_; }
 
   private:
     std::vector<Publisher<V>> positions_{};
@@ -966,6 +1004,7 @@ class Publisher<std::array<V, N>> {
     }
 
     [[nodiscard]] bool valid() const { return N == 0 ? given_ : any_valid(positions_); }
+    [[nodiscard]] bool holds() const { return N == 0 ? given_ : any_holds(positions_); }
 
   private:
     std::array<Publisher<V>, N> positions_{};
@@ -1016,6 +1055,7 @@ class Publisher<std::tuple<V...>> {
     }
 
     [[nodiscard]] bool valid() const { return sizeof...(V) == 0 ? given_ : any_valid(positions_); }
+    [[nodiscard]] bool holds() const { return sizeof...(V) == 0 ? given_ : any_holds(positions_); }
     /// `tuple<>` publishes whole.
     void given() { given_ = true; }
 
@@ -1126,6 +1166,13 @@ class Writer {
             return given_;
         }
     }
+    [[nodiscard]] bool holds() const {
+        if constexpr (same) {
+            return holds_entry(publish_);
+        } else {
+            return given_;
+        }
+    }
 
   private:
     static constexpr bool same = std::is_same_v<D, delta_t<T>>;
@@ -1194,6 +1241,8 @@ class Writer<list<V>, list_delta<list<V>, DV>> {
     }
 
     [[nodiscard]] bool valid() const { return given_ && (positions_.empty() || any_valid(positions_)); }
+    /// Given, it has a length where it has no value.
+    [[nodiscard]] bool holds() const { return given_; }
 
   private:
     std::vector<Writer<V, DV>> positions_{};
@@ -1242,6 +1291,7 @@ class Writer<std::array<V, N>, list_delta<std::array<V, N>, DV>> {
     }
 
     [[nodiscard]] bool valid() const { return N == 0 ? given_ : any_valid(positions_); }
+    [[nodiscard]] bool holds() const { return N == 0 ? given_ : any_holds(positions_); }
 
   private:
     std::array<Writer<V, DV>, N> positions_{};
@@ -1289,6 +1339,7 @@ class Writer<std::tuple<V...>, tuple_delta<std::tuple<V...>, DV...>> {
     }
 
     [[nodiscard]] bool valid() const { return any_valid(positions_); }
+    [[nodiscard]] bool holds() const { return any_holds(positions_); }
 
   private:
     std::tuple<Writer<V, DV>...> positions_{};
@@ -1313,9 +1364,9 @@ class Writer<dict<K, V>, dict_delta<K, V, DV>> {
     D whole(const dict<K, V>& value) {
         given_ = true;
         D delta;
-        for (const auto& [key, entry] : value) {
-            const auto at = entries_.try_emplace(key).first;
-            delta.updated.insert_or_assign(at->first, at->second.whole(entry));
+        for (const auto& given : value) {
+            publish_entry(entries_, given.first, delta.updated,
+                          [&given](auto& writer) { return writer.whole(given.second); });
         }
         for (auto at = entries_.begin(); at != entries_.end();) {
             if (value.contains(at->first)) {
@@ -1338,9 +1389,9 @@ class Writer<dict<K, V>, dict_delta<K, V, DV>> {
             delta.removed.insert(at == entries_.end() ? key : at->first);
             entries_.erase(key);
         }
-        for (const auto& [key, part] : change.updated) {
-            const auto at = entries_.try_emplace(key).first;
-            delta.updated.insert_or_assign(at->first, at->second.changed(part));
+        for (const auto& given : change.updated) {
+            publish_entry(entries_, given.first, delta.updated,
+                          [&given](auto& writer) { return writer.changed(given.second); });
         }
         return delta;
     }

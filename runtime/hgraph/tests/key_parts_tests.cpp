@@ -259,6 +259,67 @@ TEST_CASE("a trace's change names the value held of a key (TYPE-25.4, TST-9)") {
     CHECK(changed.updated.begin()->second == 2);
 }
 
+/// The strike of the one key that `change` updates.
+template <class D>
+f64 updated_strike(const D& change) {
+    REQUIRE(change.updated.size() == 1);
+    return change.updated.begin()->first.value.strike;
+}
+
+TEST_CASE("a trace's change that sets no part brings no key (TYPE-25.4, TIME-7, TST-9)") {
+    namespace testing = hglrt::testing;
+    const auto start = hglrt::datetime{};
+    // `change`, then `value` whole, then `next`: the strike that each publishes.
+    const auto strikes = [&]<class Book>(const hglrt::delta_t<Book>& change, const Book& value,
+                                         const hglrt::delta_t<Book>& next) {
+        std::vector<f64> seen;
+        for (const auto& item : testing::replay_items(
+                 testing::Dense<Book>{testing::Cell<Book>{change}, testing::Cell<Book>{testing::Whole<Book>{value}},
+                                      testing::Cell<Book>{next}},
+                 start)) {
+            seen.push_back(updated_strike(std::get<1>(item)));
+        }
+        return seen;
+    };
+
+    using Row = std::tuple<i64>;
+    using Book = hglrt::dict<Key, Row>;
+    hglrt::delta_t<Row> seven;
+    std::get<0>(seven.updated) = i64{7};
+    hglrt::delta_t<Book> none;
+    none.updated.emplace(Key{low}, hglrt::delta_t<Row>{});
+    hglrt::delta_t<Book> again;
+    again.updated.emplace(Key{low}, seven);
+    CHECK(strikes(none, Book{{Key{high}, Row{i64{7}}}}, again) == std::vector<f64>{1.0, 2.0, 2.0});
+
+    // TYPE-16: a list is given a length though no position has a value, so the key is there.
+    using Rows = hglrt::list<Row>;
+    using Lists = hglrt::dict<Key, Rows>;
+    hglrt::list_delta<Rows> position;
+    position.updated.emplace(0, hglrt::delta_t<Row>{});
+    hglrt::delta_t<Lists> length;
+    length.updated.emplace(Key{low}, position);
+    hglrt::delta_t<Lists> later;
+    later.updated.emplace(Key{high}, position);
+    CHECK(strikes(length, Lists{{Key{high}, Rows{Row{i64{7}}}}}, later) == std::vector<f64>{1.0, 1.0, 1.0});
+
+    // An entry that holds a window has a delta of its own (TYPE-11).
+    using Samples = std::tuple<hglrt::list<i64>>;
+    using Arrival = hglrt::tuple_delta<Samples, i64>;
+    using Arrivals = hglrt::dict_delta<Key, Samples, Arrival>;
+    const auto arrivals = [](const Option& what, const Arrival& arrival) {
+        Arrivals made;
+        made.updated.emplace(Key{what}, arrival);
+        return made;
+    };
+    Arrival sample;
+    std::get<0>(sample.updated) = i64{7};
+    testing::detail::Writer<hglrt::dict<Key, Samples>, Arrivals> writer;
+    CHECK(updated_strike(writer.changed(arrivals(low, Arrival{}))) == 1.0);
+    CHECK(updated_strike(writer.changed(arrivals(high, sample))) == 2.0);
+    CHECK(updated_strike(writer.changed(arrivals(low, sample))) == 2.0);
+}
+
 /// The strike of the one member that `change` removes.
 f64 removed_strike(const hglrt::set_delta<Key>& change) {
     REQUIRE(change.removed.size() == 1);

@@ -158,7 +158,10 @@ impl Emitter<'_> {
         let Some(called) = self.called_value(scope, call, at) else {
             return "0".to_string();
         };
-        let written = self.value_call(scope, call, &called, at);
+        let Some(described) = self.given_descriptions(call, at) else {
+            return "0".to_string();
+        };
+        let written = self.value_call(scope, call, (&called, described), at);
         self.lent(call, written)
     }
 
@@ -403,9 +406,16 @@ impl Emitter<'_> {
     }
 
     /// The call of `called` with the arguments of `call`, in the order that
-    /// lowering gives (EXPR-2). FN-15: the lambda completes any
-    /// writebacks before the surrounding expression receives the result.
-    fn value_call(&mut self, scope: &mut Scope, call: &Call, called: &str, at: Location) -> String {
+    /// lowering gives (EXPR-2), after the descriptions of types that a
+    /// generic native function takes (`described`). FN-15: the lambda completes
+    /// any writebacks before the surrounding expression receives the result.
+    fn value_call(
+        &mut self,
+        scope: &mut Scope,
+        call: &Call,
+        (called, described): (&str, Vec<String>),
+        at: Location,
+    ) -> String {
         let mut borrowed = self.borrowed_arguments(scope, call);
         let called = if let Some(view) = self.structural_book(scope, call) {
             borrowed.insert(0, view);
@@ -471,7 +481,9 @@ impl Emitter<'_> {
                     given[index].clone()
                 }
             });
-            given.collect::<Vec<_>>().join(", ")
+            (described.iter().cloned().chain(given))
+                .collect::<Vec<_>>()
+                .join(", ")
         };
         if hold == Hold::No {
             let given = written.into_iter().map(|given| given.text).collect();

@@ -3405,28 +3405,29 @@ class Publisher<dict<K, V>> {
                 delta.removed.insert(at == entries_.end() ? key : at->first);
                 entries_.erase(key);
             }
-            for (const auto& [key, change] : written.updated) {
-                // TYPE-25.4: under the value of the key that the input holds.
-                const auto at = entries_.try_emplace(key).first;
-                // A nullable's delta (`nullable_delta`) holds the optional it
-                // published (TYPE-16), the entry's own cell.
-                if constexpr (hglrt::detail::is_optional<V>::value) {
-                    static_cast<void>(at->second(change.value));
-                    delta.updated.insert_or_assign(at->first, change);
-                } else {
-                    delta.updated.insert_or_assign(at->first, at->second(change));
-                }
+            for (const auto& given : written.updated) {
+                publish_entry(entries_, given.first, delta.updated, [&given](Publisher<V>& entry) -> delta_t<V> {
+                    // A nullable's delta (`nullable_delta`) holds the optional it
+                    // published (TYPE-16), the entry's own cell.
+                    if constexpr (hglrt::detail::is_optional<V>::value) {
+                        static_cast<void>(entry(given.second.value));
+                        return given.second;
+                    } else {
+                        return entry(given.second);
+                    }
+                });
             }
             return delta;
         }
         const dict<K, V>& whole = std::get<1>(cell).value;
-        for (const auto& [key, entry] : whole) {
-            const auto at = entries_.try_emplace(key).first;
-            if constexpr (publishes_whole<V>) {
-                delta.updated.insert_or_assign(at->first, at->second(entry));
-            } else {
-                delta.updated.insert_or_assign(at->first, at->second(Cell<V>{Whole<V>{entry}}));
-            }
+        for (const auto& given : whole) {
+            publish_entry(entries_, given.first, delta.updated, [&given](Publisher<V>& entry) -> delta_t<V> {
+                if constexpr (publishes_whole<V>) {
+                    return entry(given.second);
+                } else {
+                    return entry(Cell<V>{Whole<V>{given.second}});
+                }
+            });
         }
         for (auto at = entries_.begin(); at != entries_.end();) {
             if (whole.contains(at->first)) {

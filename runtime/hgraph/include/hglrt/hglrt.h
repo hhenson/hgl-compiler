@@ -22,10 +22,11 @@
 // branches control flow over a connection wires where the language gives
 // none (control.h), the graphs that the calls on a round of a dispatch choose
 // (rounds.h), the run of an application
-// (application.h), the buffer pools of a run (run_pools.h, buffer_pool.h), and core's `channel_status` (connector.h), an enum that a
-// module may name though it has no channel. It is built on hgraph's runtime and
-// wiring libraries alone: nothing of hgraph's standard library is used
-// (docs/hgraph-target.md).
+// (application.h), the description of a type that a generic native function is
+// given (described.h), the buffer pools of a run (run_pools.h, buffer_pool.h),
+// and core's `channel_status` (connector.h), an enum that a module may name though
+// it has no channel. It is built on hgraph's runtime and wiring libraries alone:
+// nothing of hgraph's standard library is used (docs/hgraph-target.md).
 #pragma once
 
 #include <hglrt/admitted.h>
@@ -42,6 +43,7 @@
 #include <hglrt/connector.h>
 #include <hglrt/control.h>
 #include <hglrt/conversions.h>
+#include <hglrt/described.h>
 #include <hglrt/endpoints.h>
 #include <hglrt/failure.h>
 #include <hglrt/generator.h>
