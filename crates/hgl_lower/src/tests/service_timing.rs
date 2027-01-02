@@ -2215,8 +2215,8 @@ fn a_value_that_a_call_changes_is_not_known_after_it() {
 fn an_unmade_bound_adaptor_keeps_its_input_to_output_flow() {
     let spied_unmade = |bind_spy: &str, body: &str| {
         let adaptors = format!(
-            "const fn same<T>(value: T) -> T => value
-const N: i64 = same(2)
+            "native const fn unknown_i64() -> i64
+const N: i64 = unknown_i64()
 channel wire_k<const K: i64>(send: i64) -> i64
 feed echo_sent<const K: i64>() -> i64
 adaptor spy<const K: i64> serves wire_k<K>, echo_sent<K> {{
@@ -2250,8 +2250,8 @@ fn client(y: i64) -> i64 {{
     // SVC-23: feedback on an unmade HGL adaptor is still detected from its
     // declared body.
     let feedback_source = text(
-        "const fn same<T>(value: T) -> T => value
-const N: i64 = same(2)
+        "native const fn unknown_i64() -> i64
+const N: i64 = unknown_i64()
 subscribe keyed<const K: i64>(key: i64) -> i64
 adaptor store<const K: i64> serves keyed<K> { keyed = known(count_of(keyed.keys) + K) }
 fn read_keyed(x: i64) -> i64 => keyed<N + 1>(x)",
@@ -2275,8 +2275,8 @@ fn read_keyed(x: i64) -> i64 => keyed<N + 1>(x)",
     // bound adaptor whose declared body is walked.
     let gated = |bind_spy: &str| {
         text(
-            "const fn same<T>(value: T) -> T => value
-const N: i64 = same(2)
+            "native const fn unknown_i64() -> i64
+const N: i64 = unknown_i64()
 channel wire_k<const K: i64>(send: i64) -> i64
 feed echo_sent<const K: i64>() -> i64
 adaptor spy<const K: i64>{deep: bool = false} serves wire_k<K>, echo_sent<K> {
@@ -2318,8 +2318,8 @@ fn client(y: i64) -> i64 => ask(echo_sent<N + 1>()).request",
     // known in the walk and cache for an unmade bound adaptor (PR #3073).
     let generic_gated = |bind_spy: &str, k: i64| {
         format!(
-            "{SHARED}const fn same<T>(value: T) -> T => value
-const N: i64 = same(2)
+            "{SHARED}native const fn unknown_i64() -> i64
+const N: i64 = unknown_i64()
 channel wire_km<const K: i64, const M: i64>(send: i64) -> i64
 feed echo_km<const K: i64, const M: i64>() -> i64
 adaptor spy_km<const K: i64, const M: i64> serves wire_km<K, M>, echo_km<K, M> {{
@@ -2358,8 +2358,8 @@ test t {{
     // Both K=0 and K=1 of one unmade adaptor in the same run must not collide
     // in the flow cache.
     let both_in_one_run = text(
-        "const fn same<T>(value: T) -> T => value
-const N: i64 = same(2)
+        "native const fn unknown_i64() -> i64
+const N: i64 = unknown_i64()
 channel wire_km<const K: i64, const M: i64>(send: i64) -> i64
 feed echo_km<const K: i64, const M: i64>() -> i64
 adaptor spy_km<const K: i64, const M: i64> serves wire_km<K, M>, echo_km<K, M> {
@@ -2385,8 +2385,8 @@ fn client(y: i64) -> i64 {
     let feedback_km = |k: i64| {
         text(
             &format!(
-                "const fn same<T>(value: T) -> T => value
-const N: i64 = same(2)
+                "native const fn unknown_i64() -> i64
+const N: i64 = unknown_i64()
 subscribe keyed_km<const K: i64, const M: i64>(key: i64) -> i64
 adaptor store_km<const K: i64, const M: i64> serves keyed_km<K, M> {{
     keyed_km = if K > 0 {{ known(count_of(keyed_km.keys) + M) }} else {{ known(M) }}
@@ -2405,8 +2405,8 @@ fn read_keyed(x: i64) -> i64 => keyed_km<{k}, N + 1>(x)"
 /// certain connection flow and fails admission for a certain cycle (hgl-compiler#3054).
 #[test]
 fn an_unmade_pass_through_graph_keeps_certain_connection_cycles() {
-    let helpers = "const fn same<T>(value: T) -> T => value
-const N: i64 = same(2)
+    let helpers = "native const fn unknown_i64() -> i64
+const N: i64 = unknown_i64()
 fn relay<const K: i64>(x: i64) -> i64 => x
 fn outer<const K: i64>(x: i64) -> i64 => relay<K>(x)
 fn first<const K: i64>(a: i64, b: i64) -> i64 => a
@@ -2447,8 +2447,8 @@ fn maybe<const K: i64>(x: i64, y: i64) -> i64 => if K > 0 { x } else { y }
 
     // Combined unmade bound adaptor + unmade pass-through graph.
     let combined = text(
-        "const fn same<T>(value: T) -> T => value
-const N: i64 = same(2)
+        "native const fn unknown_i64() -> i64
+const N: i64 = unknown_i64()
 channel wire_k<const K: i64>(send: i64) -> i64
 feed echo_sent<const K: i64>() -> i64
 fn relay<const K: i64>(x: i64) -> i64 => x
@@ -2471,8 +2471,8 @@ fn client(y: i64) -> i64 => ask(relay<N + 1>(echo_sent<N + 1>())).request",
     // EXPR-7, SVC-39: selecting an element of a generic fixed list keeps the
     // selected element's flow alone instead of joining the whole list as
     // certain (PR #3073).
-    let list_helpers = "const fn same<T>(value: T) -> T => value
-const N: i64 = same(2)
+    let list_helpers = "native const fn unknown_i64() -> i64
+const N: i64 = unknown_i64()
 fn head<const L: i64, const K: i64>(xs: list<i64, L>) -> i64 => xs[0]
 fn tail<const L: i64, const K: i64>(xs: list<i64, L>) -> i64 => xs[-1]
 fn pick<const L: i64, const I: i64, const K: i64>(xs: list<i64, L>) -> i64 => xs[I]
@@ -2591,8 +2591,8 @@ fn wrap_div_pos<const K: i64, const M: i64>(x: i64, y: i64) -> i64 => maybe_km<(
 /// an unmade graph, including after forwarding its generic arguments.
 #[test]
 fn unmade_graphs_keep_known_branch_conditions() {
-    let helpers = "const fn same<T>(value: T) -> T => value
-const N: i64 = same(2)
+    let helpers = "native const fn unknown_i64() -> i64
+const N: i64 = unknown_i64()
 enum Mode { off, on }
 fn pick<const ON: bool, const M: i64>(x: i64, y: i64) -> i64 => if ON { x } else { y }
 fn via_or<const ON: bool, const M: i64>(x: i64, y: i64) -> i64 => pick<(ON || M > 0), M>(x, y)

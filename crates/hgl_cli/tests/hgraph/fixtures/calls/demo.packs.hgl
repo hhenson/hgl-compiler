@@ -193,4 +193,4 @@ test callback_arguments_of_two_types_by_name {
 test wired_callback_arguments_by_name {
     assert eval wired_swapped(x: [3.0], y: [2.0]) == [-1.0]
 }
-# eval-run: compiler, 8 tests: baseline 2026-12-06
+# eval-run: compiler, 9 tests: baseline 2026-12-06

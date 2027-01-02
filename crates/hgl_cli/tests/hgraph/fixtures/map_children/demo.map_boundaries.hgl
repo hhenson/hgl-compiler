@@ -169,4 +169,4 @@ test a_rebound_split_keeps_the_left_positions {
     ) == [[107, 108], [209, 200], [307, 308]]
 }
 
-# eval-run: compiler, 11 tests: hgraph split-port and key-tick wiring for positional joins (#370), direct and forwarded child results and captured key sets (#1798)
+# eval-run: compiler, 12 tests: hgraph split-port and key-tick wiring for positional joins (#370), direct and forwarded child results and captured key sets (#1798)

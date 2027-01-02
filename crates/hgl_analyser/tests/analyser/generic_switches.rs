@@ -338,12 +338,12 @@ fn an_anonymous_function_returns_through_generic_labels() {
 /// GEN-7a, D1: what no instance can complete rejects where it is declared,
 /// with no call: too few labels, an arm that gives nothing, an outer
 /// `switch` that leaves a value out, and labels whose unworked value names
-/// no generic parameter (UNIT-13).
+/// no generic parameter (UNIT-13, NATIVE-7).
 #[test]
 fn what_no_instance_completes_rejects_at_its_declaration() {
     let checked = module(concat!(
-        "const fn same_bool<T>(b: T) -> T => b\n",
-        "const C: bool = same_bool(true)\n",
+        "native const fn unknown_bool() -> bool\n",
+        "const C: bool = unknown_bool()\n",
         "enum Side { buy, sell, hold }\n",
         "fn unworked<T>(u: T, const b: bool, x: i64) -> i64 {\n",
         "    switch b {\n        case true: return x\n        case C: return -x\n    }\n",
@@ -414,13 +414,13 @@ fn an_instance_whose_labels_repeat_rejects() {
     );
 }
 
-/// CTRL-6, GEN-7: a label that joins a generic value parameter to a constant
-/// not worked out is settled by no instance, which then rejects.
+/// CTRL-6, GEN-7, NATIVE-7: a label that joins a generic value parameter to a
+/// constant not worked out is settled by no instance, which then rejects.
 #[test]
 fn an_instance_that_leaves_a_label_unworked_rejects() {
     let checked = module(concat!(
-        "const fn same_bool<T>(b: T) -> T => b\n",
-        "const C: bool = same_bool(true)\n",
+        "native const fn unknown_bool() -> bool\n",
+        "const C: bool = unknown_bool()\n",
         "const fn joined<const Key: bool>(b: bool) -> i64 {\n",
         "    switch b {\n        case Key: return 1\n        case Key && C: return 2\n    }\n",
         "}\n",
@@ -445,8 +445,8 @@ const PICK: &str = concat!(
     "operator side<T, R>(value: T) -> R\n",
     "impl const fn side<T>(value: T) -> Wide => Wide.buy\n",
     "impl const fn side(value: i64) -> Side => Side.buy\n",
-    "const fn same_bool<T>(b: T) -> T => b\n",
-    "const C: bool = same_bool(true)\n",
+    "native const fn unknown_bool() -> bool\n",
+    "const C: bool = unknown_bool()\n",
 );
 
 /// GEN-7a, D1: an explicit label says the selector's type whatever type a
@@ -570,17 +570,17 @@ fn an_explicit_label_beside_an_implied_one_says_the_type() {
     );
 }
 
-/// TYPE-18, GEN-7: a label that asks for a type an instance gives is settled
-/// there: of a type parameter, of a size and of a selected result. One of an
-/// unworked size names no generic parameter, and one arm covers no `bool`.
+/// TYPE-18, GEN-7, NATIVE-7: a label that asks for a type an instance gives is
+/// settled there: of a type parameter, of a size and of a selected result. One
+/// of an unworked size names no generic parameter, and one arm covers no `bool`.
 #[test]
 fn type_query_labels_are_settled_by_the_instance() {
     let checked = module(concat!(
         "operator pick<T, R>(value: T) -> R\n",
         "impl const fn pick<T>(value: T) -> bool => true\n",
         "impl const fn pick(value: i64) -> i64 => 1\n",
-        "const fn size<T>(x: T) -> T => x\n",
-        "const M: i64 = size(2)\n",
+        "native const fn unknown_size() -> i64\n",
+        "const M: i64 = unknown_size()\n",
         "fn typed<T>(const input: T, const b: bool, x: i64) -> i64 {\n",
         "    switch b {\n        case type(input) == type(0): return x\n        case type(input) != type(0): return -x\n    }\n",
         "}\n",
