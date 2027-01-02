@@ -174,6 +174,21 @@ operator desk_lots<Desk>(lots: i64) -> i64
 # expect-error(operator, "impl.parameter")
 impl const fn desk_lots<Other>(lots: i64) -> i64 => lots
 
+# GEN-8d, GEN-3c: an i64 says nothing of Unit, so what the call writes goes to
+# the candidate. A list says what Unit is.
+operator unit_lots<Unit, T>(lots: T) -> i64 requires T in {i64, list<Unit>}
+impl const fn unit_lots<Unit>(lots: i64) -> i64 requires Unit == str => lots
+impl const fn unit_lots<Unit>(lots: list<Unit>) -> i64 => 2
+instantiate unit_lots<str, i64>
+# expect-error(operator, "operator.no_candidate")
+instantiate unit_lots<bool, i64>
+# expect-error(operator, "operator.no_candidate")
+const fn flagged_lots() -> i64 => unit_lots<bool>(3)
+test a_type_that_an_alternative_leaves {
+    assert unit_lots<str, i64>(3) == 3
+    assert unit_lots<bool>([true, false]) == 2
+}
+
 # GEN-13a, GEN-8, EXPR-5: `Rated` gives plain `N` the type `f64`.
 struct Rated<const rate: f64> { lots: f64 }
 operator rated<N>(lots: f64) -> Rated<N>

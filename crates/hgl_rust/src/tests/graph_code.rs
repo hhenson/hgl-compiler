@@ -455,31 +455,19 @@ fn core_cases_with_ordinary_code_are_written_or_name_what_is_left() {
         ("debug_print_starts_after_construction", None),
         ("debug_print_wires_before_child_selection", None),
         ("debug_print_wires_once_and_prints_at_each_start", None),
-        (
-            "fixed_list_constants_supply_connections",
-            Some("the hgl-rust target does not write a `Typed` expression yet"),
-        ),
-        (
-            "fixed_list_constants_supply_graph_results",
-            Some("the hgl-rust target does not write a `Typed` expression yet"),
-        ),
+        ("fixed_list_constants_supply_connections", None),
+        ("fixed_list_constants_supply_graph_results", None),
         (
             "generic_iterables_settle_after_selection",
             Some(
                 "the hgl-rust target does not write a list comprehension over a collection in a graph yet",
             ),
         ),
-        (
-            "instance_entries_settle_as_ordinary",
-            Some("the hgl-rust target does not write a `Typed` expression yet"),
-        ),
+        ("instance_entries_settle_as_ordinary", None),
         ("keyed_map_withdraws_a_pass_through_entry", None),
         ("mixed_guards", None),
         ("ordinary_growing_list_configuration", None),
-        (
-            "ordinary_ranges_supply_configuration",
-            Some("the hgl-rust target does not write a `Typed` expression yet"),
-        ),
+        ("ordinary_ranges_supply_configuration", None),
         ("reads_after_guards_run", None),
         ("reads_interleaved_run", None),
         ("reads_mixed_run", None),

@@ -199,6 +199,17 @@ fn the_desk_cap_example_is_written() {
     );
 }
 
+/// TYPE-5, TYPE-7, EXPR-17, #1216: the example with fields left out, a list made by a loop
+/// and a member made from a number is written whole.
+#[test]
+fn the_batch_reports_example_is_written() {
+    let source = include_str!("../../../../examples/sized-batches/batch_reports.hgl");
+    assert_eq!(
+        blocked(&[("batch_reports.hgl", source)]),
+        [("a_report_has_its_defaults".to_owned(), None)]
+    );
+}
+
 /// CTRL-15, CTRL-16, #1216: the example that loops over fields and names is written whole.
 #[test]
 fn the_audit_fields_example_is_written() {
