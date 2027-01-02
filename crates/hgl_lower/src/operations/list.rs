@@ -58,6 +58,8 @@ pub const OPERATIONS: &[Operation] = &[
     // <core>/native/key_sets.hgl
     Operation::new(Candidate, "keys", &["dict<K, V>"], Some("set<K>")).of(&["K", "V"]),
     Operation::new(Wired, "keys", &["dict<K, V>"], Some("set<K>")).of(&["K", "V"]),
+    Operation::new(Candidate, "difference", &["set<T>", "set<T>"], Some("set<T>")).of(&["T"]).ahead(),
+    Operation::new(Wired, "difference", &["set<T>", "set<T>"], Some("set<T>")).of(&["T"]).ahead(),
     Operation::new(Function, "_dict_keys", &["dict<K, V>"], Some("set<K>")).of(&["K", "V"]),
 
     // <core>/native/lists.hgl

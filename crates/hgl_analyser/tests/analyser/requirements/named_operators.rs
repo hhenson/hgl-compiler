@@ -96,7 +96,7 @@ fn a_generic_body_calls_what_its_requirements_state() {
     let checked = module(concat!(
         "const fn twice<T>(a: T) -> T requires add_(T, T) -> T => add_(a, a)\n",
         "const fn sum<T>(a: T, b: T) -> T requires add_(T, T) -> T => a + b\n",
-        "const fn difference<T>(a: T, b: T) -> T\n",
+        "const fn minus<T>(a: T, b: T) -> T\n",
         "    requires sub_(T, T) -> T && (neg_(T) -> T) {\n",
         "    let negated = -b\n",
         "    let whole = sub_(a, b)\n",
@@ -135,7 +135,7 @@ fn a_generic_body_calls_what_its_requirements_state() {
     assert_eq!(checked.summary(), NONE);
     assert_eq!(callees(&checked, "twice"), ["add_"]);
     assert_eq!(callees(&checked, "sum"), ["add_"]);
-    assert_eq!(callees(&checked, "difference"), ["neg_", "sub_", "sub_"]);
+    assert_eq!(callees(&checked, "minus"), ["neg_", "sub_", "sub_"]);
     assert_eq!(
         callees(&checked, "scaled"),
         ["mul_", "add_", "add_", "add_"]
@@ -159,10 +159,7 @@ fn a_generic_body_calls_what_its_requirements_state() {
         .map(|argument| argument.parameter)
         .collect();
     assert_eq!(given, [Some(1), Some(0)]);
-    assert_eq!(
-        locals(&checked, "difference")[2..],
-        ["negated: T", "whole: T"]
-    );
+    assert_eq!(locals(&checked, "minus")[2..], ["negated: T", "whole: T"]);
     assert_eq!(
         locals(&checked, "scaled")[2..],
         [

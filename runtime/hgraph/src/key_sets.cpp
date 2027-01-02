@@ -1,4 +1,4 @@
-// Core's SET-1 dictionary key projection and MAP-5 lifecycle key joins.
+// Core's SET-1 dictionary key projection, SET-3 difference and MAP-5 lifecycle key joins.
 
 #include <hglrt/key_sets.h>
 #include <hglrt/keyed.h>
@@ -178,12 +178,17 @@ struct MapSplitReferences {
     }
 };
 
-// MAP-5, SET-2: reconcile each key against the current input memberships.
+// Which members of two sets a `JoinSets` holds.
+enum class SetJoin { Union, Intersection, Difference };
+
+// MAP-5, SET-2, SET-3: reconcile each key against the current input memberships.
 // An invalid input contributes no keys, and an unchanged set stays silent.
-template <bool Outer>
-struct JoinSplitKeys {
+template <SetJoin Join>
+struct JoinSets {
     using Keys = hgraph::TSS<hgraph::ScalarVar<"K">>;
-    static constexpr auto name = Outer ? "hgl.map_union_keys" : "hgl.map_intersect_keys";
+    static constexpr auto name = Join == SetJoin::Union          ? "hgl.map_union_keys"
+                                 : Join == SetJoin::Intersection ? "hgl.map_intersect_keys"
+                                                                 : "hgl.set_difference";
 
     static void eval(hgraph::In<"left", Keys, hgraph::InputValidity::Unchecked> left_input,
                      hgraph::In<"right", Keys, hgraph::InputValidity::Unchecked> right_input,
@@ -198,7 +203,13 @@ struct JoinSplitKeys {
         const auto included = [&](const hgraph::ValueView& key) {
             const bool in_left = left_valid && left.contains(key);
             const bool in_right = right_valid && right.contains(key);
-            return Outer ? in_left || in_right : in_left && in_right;
+            if constexpr (Join == SetJoin::Union) {
+                return in_left || in_right;
+            } else if constexpr (Join == SetJoin::Intersection) {
+                return in_left && in_right;
+            } else {
+                return in_left && !in_right;
+            }
         };
         const auto now = out.evaluation_time();
         const bool initial = !out.valid();
@@ -206,7 +217,14 @@ struct JoinSplitKeys {
         const auto refresh = [&](const hgraph::ValueView& key) {
             const bool present = output.contains(key);
             if (included(key)) {
-                if (!present) {
+                if (present) {
+                    return;
+                }
+                if constexpr (Join == SetJoin::Difference) {
+                    // SET-3: the value that `left` holds, also where the key
+                    // enters because `right` has lost it.
+                    static_cast<void>(output.add(left.at_slot(left.find_slot(key))));
+                } else {
                     static_cast<void>(output.add(key));
                 }
             } else if (present) {
@@ -233,7 +251,7 @@ struct JoinSplitKeys {
                     refresh(key);
                 }
             }
-            if constexpr (Outer) {
+            if constexpr (Join == SetJoin::Union) {
                 if (right_valid) {
                     for (const auto& key : right.values()) {
                         refresh(key);
@@ -344,6 +362,13 @@ hgraph::WiringPortRef key_sets_detail::published_keys(hgraph::Wiring& wiring,
     return hgraph::wire<PublishedKeys>(wiring, hgraph::Port<void>{wiring, keys}).erased();
 }
 
+hgraph::WiringPortRef key_sets_detail::set_difference(hgraph::Wiring& wiring, const hgraph::WiringPortRef& a,
+                                                      const hgraph::WiringPortRef& b) {
+    return hgraph::wire<JoinSets<SetJoin::Difference>>(wiring, hgraph::Port<void>{wiring, a},
+                                                       hgraph::Port<void>{wiring, b})
+        .erased();
+}
+
 hgraph::WiringPortRef explicit_map_keys(hgraph::Wiring& wiring, const hgraph::WiringPortRef& keys) {
     return hgraph::wire<ExplicitMapKeys>(wiring, hgraph::Port<void>{wiring, keys}).erased();
 }
@@ -362,8 +387,8 @@ hgraph::WiringPortRef joined_map_keys(
     for (auto index : split.subspan(1)) {
         hgraph::Port<void> next{wiring, key_sets_detail::dictionary_keys(inputs[index])};
         keys = join == MapKeyJoin::Outer
-            ? hgraph::wire<JoinSplitKeys<true>>(wiring, keys, next)
-            : hgraph::wire<JoinSplitKeys<false>>(wiring, keys, next);
+            ? hgraph::wire<JoinSets<SetJoin::Union>>(wiring, keys, next)
+            : hgraph::wire<JoinSets<SetJoin::Intersection>>(wiring, keys, next);
     }
     return keys.erased();
 }

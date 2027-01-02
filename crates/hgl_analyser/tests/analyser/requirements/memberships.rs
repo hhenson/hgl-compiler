@@ -238,7 +238,7 @@ fn ordinary_finite_requirements_intersect() {
         ("T == f64 && T == i64", false),
     ] {
         let checked = module(&format!(
-            "const fn difference<T>(x: T, y: T) -> T requires {condition} => x - y\n"
+            "const fn minus<T>(x: T, y: T) -> T requires {condition} => x - y\n"
         ));
         if accepted {
             assert_eq!(checked.summary(), NONE, "{condition}\n{}", checked.report);
