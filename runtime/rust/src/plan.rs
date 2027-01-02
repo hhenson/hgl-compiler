@@ -159,6 +159,9 @@ pub(crate) struct Hearers {
     values: usize,
     /// Where those begin that hear of a split entry's designation (MAP-8, TIME-10).
     names: usize,
+    /// Whether any reader (active or passive) observes this port's designation
+    /// via `Edge::NAMES` (MAP-8, TIME-10).
+    reads_names: bool,
 }
 
 impl Hearers {
@@ -174,6 +177,12 @@ impl Hearers {
     /// Those that a change of a split entry's presence wakes (MAP-8, TIME-10).
     pub(crate) fn named(&self) -> &[u32] {
         &self.all[self.names..]
+    }
+
+    /// Whether any reader (active or passive) observes a split entry's presence
+    /// at this port (MAP-8, TIME-10).
+    pub(crate) fn reads_names(&self) -> bool {
+        self.reads_names
     }
 
     /// Whether any reader hears of `news`, or of a split designation change when `named`.
@@ -603,11 +612,13 @@ pub(crate) fn assemble(wiring: Wiring) -> Plan {
         } else {
             (all.len(), all.len())
         };
+        let reads_names = readers.of(port.node).iter().any(|edge| edge.names());
         Hearers {
             all,
             splitters,
             values,
             names,
+            reads_names,
         }
     });
     let ports = ports.collect();
