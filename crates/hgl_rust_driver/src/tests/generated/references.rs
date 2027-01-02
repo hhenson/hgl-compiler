@@ -167,6 +167,8 @@ test outer_and_left_join_designations {
         delta<dict<i64, i64>>(updated: {1: 2}),
     ]
 
+    assert eval direct_left([{1: true}], [{1: 10}]) == [{1: 10}]
+
     assert eval direct_left(
         [{1: true}, _, _, _, _],
         [
